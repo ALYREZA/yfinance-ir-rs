@@ -1,0 +1,41 @@
+[package]
+name = "yfinance-ir-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+description = "Async Rust client for Iranian financial markets, with a yfinance-rs-shaped API."
+license = "MIT"
+readme = "README.md"
+# Set when the public Git host is finalized; kept for clippy cargo metadata.
+repository = "https://github.com/alyreza/yfinance-ir-rs"
+documentation = "https://docs.rs/yfinance-ir-rs"
+keywords = ["iran", "finance", "tsetmc", "stocks", "yfinance"]
+categories = ["api-bindings", "finance"]
+exclude = [
+    ".github/**",
+    "**/.DS_Store",
+]
+
+[dependencies]
+chrono = { version = "0.4.41", features = ["serde"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
+paft = { version = "0.9.0", features = ["market", "fundamentals", "domain", "aggregates"] }
+reqwest = { version = "0.12.24", default-features = false, features = ["json", "rustls-tls-native-roots", "gzip", "brotli", "deflate"] }
+rust_decimal = "1.36"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.145", features = ["raw_value"] }
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync", "time"] }
+unicode-normalization = "0.1.25"
+url = "2.5.7"
+
+[dev-dependencies]
+httpmock = "0.8.2"
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[features]
+default = []
+# Internal/unstable: fixture recording hooks for this crate's own tests.
+test-mode = []
+
+[package.metadata.docs.rs]
+all-features = false
