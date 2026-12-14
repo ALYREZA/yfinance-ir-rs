@@ -25,7 +25,7 @@ Status legend: **Done** · **Partial** · **Planned** · **N/A** (Yahoo-only con
 | Quotes batch builder | Yes | N/A | Planned | Optional convenience |
 | Fundamentals builders | Yes (Yahoo) | Codal statements | Planned | Codal letter → sheet parse |
 | Options | Yes | `option_chain` | Planned | TSETMC option market watch |
-| News | Yes | Codal prepared + supervisor msgs | Planned | |
+| News | Yes | Codal prepared + supervisor msgs | Done | `Ticker::news` / `NewsBuilder` → `paft::NewsArticle` |
 | Holders | Yes | `major_holders` | Planned | TSETMC shareholders |
 | ESG / analysis / screener / stream | Yes | N/A | N/A | No Iranian provider analogue |
 

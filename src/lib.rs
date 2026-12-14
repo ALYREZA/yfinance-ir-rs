@@ -7,9 +7,10 @@
 //!
 //! ## Current status
 //!
-//! Version `0.1.0` ships the first vertical slice: TSETMC symbol resolution and
-//! daily adjusted OHLCV history. Other providers and builders are documented in
-//! [`docs/compatibility.md`](../docs/compatibility.md) and implemented incrementally.
+//! Version `0.2.0` adds `Ticker::news` (Codal prepared filings + TSETMC supervisor
+//! messages) on top of the TSETMC daily history slice. Other providers and builders
+//! are documented in [`docs/compatibility.md`](../docs/compatibility.md) and
+//! implemented incrementally.
 //!
 //! ## Quick start
 //!
@@ -40,6 +41,8 @@
 pub mod core;
 /// Historical OHLCV builders.
 pub mod history;
+/// News builders (Codal + TSETMC supervisor messages).
+pub mod news;
 /// Upstream provider adapters (crate-private implementations).
 pub mod providers;
 /// Symbol normalization and provider routing.
@@ -49,12 +52,14 @@ pub mod ticker;
 
 pub use core::{Backoff, RetryConfig, YfClient, YfClientBuilder, YfError};
 pub use history::HistoryBuilder;
+pub use news::NewsBuilder;
 pub use resolve::{
     DataSource, InstrumentKind, ResolvedInstrument, normalize, normalize_with, resolve,
 };
 pub use ticker::Ticker;
 
 pub use paft::market::Action;
+pub use paft::market::news::NewsArticle;
 pub use paft::market::requests::history::{Interval, Range};
 pub use paft::market::responses::history::{
     AdjustmentAnchor, AdjustmentMethod, Candle, CorporateActionAdjustmentCause,

@@ -37,7 +37,7 @@ Pinned Python commit: `6e9f039acb9fd017259f2d52357e0336fb6fa1d7`.
 | share change | `/Instrument/GetInstrumentShareChange/{ins}` | `instrumentShareChange` | `numberOfShareOld/New` |
 | shareholders | `/Shareholder/{ins}/{deven}` | `shareShareholder` | |
 | codal prepared | `/Codal/GetPreparedDataByInsCode/{top}/{ins}` | `preparedData` | |
-| messages | `/Msg/GetMsgByInsCode/{ins}` | — | |
+| messages | `/Msg/GetMsgByInsCode/{ins}` | `msg` (single-key unwrap) | Fields used: `tseMsgIdn`, `dEven`, `hEven`, `tseTitle`, `tseDesc` |
 | indices | `/Index/GetIndexB1LastAll/All/{flow}` | `indexB1` | flow 1 بورس, 2 فرابورس |
 | index history | `/Index/GetIndexB2History/{ins}` | `indexB2` | Close/high/low only |
 | ETF | `/Fund/GetETFByInsCode/{ins}` | `etf` | HTTP 500 for non-funds |

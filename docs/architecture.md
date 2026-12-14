@@ -111,7 +111,7 @@ tests stay behind `YF_LIVE=1` and are ignored by default.
 2. Quote / info / search / download.
 3. Intraday trade rebuild.
 4. TGJU, SCI, Codal, crypto providers.
-5. Options, holders, news, fundamentals façades.
+5. Options, holders, fundamentals façades (news Done in 0.2.0).
 6. Golden file parity harness against Python outputs.
 
 ## Licensing

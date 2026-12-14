@@ -86,3 +86,34 @@ pub struct ShareChangeRow {
     pub number_of_share_old: Option<f64>,
     pub number_of_share_new: Option<f64>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedDataRow {
+    pub id: Option<i64>,
+    pub title: Option<String>,
+    pub name: Option<String>,
+    #[serde(rename = "publishDateTime_Gregorian")]
+    pub publish_date_time_gregorian: Option<String>,
+    #[serde(rename = "publishDateTime_DEven")]
+    pub publish_date_time_d_even: Option<i64>,
+    #[serde(rename = "tracingNo")]
+    pub tracing_no: Option<serde_json::Value>,
+    #[serde(rename = "fileName")]
+    pub file_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MsgRow {
+    #[serde(rename = "tseMsgIdn")]
+    pub tse_msg_idn: Option<i64>,
+    #[serde(rename = "dEven")]
+    pub d_even: Option<i64>,
+    #[serde(rename = "hEven")]
+    pub h_even: Option<i64>,
+    #[serde(rename = "tseTitle")]
+    pub tse_title: Option<String>,
+    #[serde(rename = "tseDesc")]
+    pub tse_desc: Option<String>,
+}

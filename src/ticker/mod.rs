@@ -1,10 +1,12 @@
 //! High-level single-symbol façade.
 
+use paft::market::news::NewsArticle;
 use paft::market::requests::history::{Interval, Range};
 use paft::market::responses::history::Candle;
 
 use crate::core::{YfClient, YfError};
 use crate::history::HistoryBuilder;
+use crate::news::NewsBuilder;
 
 /// High-level interface for one Iranian market symbol.
 #[derive(Debug, Clone)]
@@ -57,5 +59,24 @@ impl Ticker {
             builder = builder.interval(interval);
         }
         builder.fetch().await
+    }
+
+    /// Returns a [`NewsBuilder`] for Codal filings and TSETMC supervisor messages.
+    #[must_use]
+    pub fn news_builder(&self) -> NewsBuilder {
+        NewsBuilder::new(&self.client, self.symbol.clone())
+    }
+
+    /// Fetches the latest news articles for the ticker.
+    ///
+    /// Combines Codal prepared filings and TSETMC supervisor messages (same
+    /// behavior as `yfinance-ir` `Ticker.news`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`YfError::Unsupported`] for non-TSETMC instruments, or resolve /
+    /// transport / mapping failures from [`NewsBuilder`].
+    pub async fn news(&self) -> Result<Vec<NewsArticle>, YfError> {
+        self.news_builder().fetch().await
     }
 }

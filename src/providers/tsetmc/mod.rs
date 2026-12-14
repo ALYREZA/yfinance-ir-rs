@@ -2,12 +2,12 @@
 //!
 //! Paths and envelope keys match `yfinance_ir.sources.tsetmc`.
 
-mod wire;
+pub(crate) mod wire;
 
 use crate::core::{YfClient, YfError, tsetmc_get_json};
 use wire::{
-    ClosingPriceDailyRow, ClosingPriceInfo, InstrumentIdentity, InstrumentSearchRow,
-    PriceAdjustRow, ShareChangeRow,
+    ClosingPriceDailyRow, ClosingPriceInfo, InstrumentIdentity, InstrumentSearchRow, MsgRow,
+    PreparedDataRow, PriceAdjustRow, ShareChangeRow,
 };
 
 /// TEDPIX (شاخص کل) instrument code.
@@ -55,6 +55,20 @@ pub async fn share_change(
     ins_code: &str,
 ) -> Result<Vec<ShareChangeRow>, YfError> {
     let path = format!("Instrument/GetInstrumentShareChange/{ins_code}");
+    tsetmc_get_json(client, &path).await
+}
+
+pub async fn codal_prepared(
+    client: &YfClient,
+    ins_code: &str,
+    top: u32,
+) -> Result<Vec<PreparedDataRow>, YfError> {
+    let path = format!("Codal/GetPreparedDataByInsCode/{top}/{ins_code}");
+    tsetmc_get_json(client, &path).await
+}
+
+pub async fn messages(client: &YfClient, ins_code: &str) -> Result<Vec<MsgRow>, YfError> {
+    let path = format!("Msg/GetMsgByInsCode/{ins_code}");
     tsetmc_get_json(client, &path).await
 }
 
