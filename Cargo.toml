@@ -1,6 +1,6 @@
 [package]
 name = "yfinance-ir-rs"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.91"
 description = "Async Rust client for Iranian financial markets, with a yfinance-rs-shaped API."
@@ -17,9 +17,12 @@ exclude = [
 ]
 
 [dependencies]
+calamine = { version = "0.40", default-features = false }
 chrono = { version = "0.4.41", features = ["serde"] }
 chrono-tz = { version = "0.10", features = ["serde"] }
+futures = "0.3"
 paft = { version = "0.9.0", features = ["market", "fundamentals", "domain", "aggregates"] }
+regex = "1.11"
 reqwest = { version = "0.12.24", default-features = false, features = ["json", "rustls-tls-native-roots", "gzip", "brotli", "deflate"] }
 rust_decimal = "1.36"
 serde = { version = "1.0.228", features = ["derive"] }
@@ -30,7 +33,7 @@ url = "2.5.7"
 
 [dev-dependencies]
 httpmock = "0.8.2"
-tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync", "time", "test-util"] }
 
 [features]
 default = []

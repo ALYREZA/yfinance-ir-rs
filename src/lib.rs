@@ -5,12 +5,20 @@
 //! Ports financial behavior from the Python `yfinance-ir` package while matching
 //! the public API shape of `yfinance-rs` (`YfClient`, `Ticker`, builders, `paft` models).
 //!
-//! ## Current status
+//! ## Coverage
 //!
-//! Version `0.2.0` adds `Ticker::news` (Codal prepared filings + TSETMC supervisor
-//! messages) on top of the TSETMC daily history slice. Other providers and builders
-//! are documented in [`docs/compatibility.md`](../docs/compatibility.md) and
-//! implemented incrementally.
+//! - **TSETMC**: daily and intraday (rebuilt from trades) history with client-side
+//!   corporate-action adjustment, index history, quotes / info / fast info, order book,
+//!   client types, major holders, options, symbol search, news.
+//! - **Codal**: income statement, balance sheet, cash flow (annual and interim) and
+//!   monthly activity reports, as wide [`StatementTable`]s.
+//! - **SCI**: monthly CPI (`CPI`, `CPI_URBAN`, `CPI_RURAL`) history and info.
+//!
+//! TGJU and crypto symbols resolve to [`YfError::Unsupported`].
+//!
+//! Monetary values are Rial (`IRR`) by default; set
+//! [`YfClientBuilder::display_currency`] (or `.currency(...)` on builders) to Toman
+//! (`IRT`, Rial ÷ 10). Index and CPI levels are points and are never scaled.
 //!
 //! ## Quick start
 //!
@@ -39,23 +47,45 @@
 
 /// Core client, transport, and error types.
 pub mod core;
+/// Multi-symbol history downloads.
+pub mod download;
+/// Codal financial statements.
+pub mod fundamentals;
 /// Historical OHLCV builders.
 pub mod history;
+/// Order book, client types, holders and options.
+pub mod market;
 /// News builders (Codal + TSETMC supervisor messages).
 pub mod news;
 /// Upstream provider adapters (crate-private implementations).
 pub mod providers;
+/// Quotes, fast info and instrument info.
+pub mod quote;
 /// Symbol normalization and provider routing.
 pub mod resolve;
+/// Symbol search.
+pub mod search;
 /// High-level single-symbol façade.
 pub mod ticker;
 
-pub use core::{Backoff, RetryConfig, YfClient, YfClientBuilder, YfError};
+pub use core::{
+    Backoff, CalendarPref, DisplayCurrency, RetryConfig, YfClient, YfClientBuilder, YfError,
+};
+pub use download::{
+    DownloadBuilder, DownloadConcurrency, DownloadEntry, DownloadFailure, DownloadResponse,
+};
+pub use fundamentals::StatementTable;
 pub use history::HistoryBuilder;
+pub use market::{
+    ClientTypeDay, ClientTypes, MajorHolder, OptionChain, OptionContract, OptionUnderlying,
+    OrderBook, OrderBookLevel,
+};
 pub use news::NewsBuilder;
+pub use quote::{FastInfo, Info, MarketState, Quote};
 pub use resolve::{
     DataSource, InstrumentKind, ResolvedInstrument, normalize, normalize_with, resolve,
 };
+pub use search::{SearchBuilder, SearchResponse, SearchResult, search};
 pub use ticker::Ticker;
 
 pub use paft::market::Action;

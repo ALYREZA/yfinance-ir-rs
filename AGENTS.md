@@ -29,12 +29,15 @@ Expose a consistent API through YfClient, Ticker, HistoryBuilder, DownloadBuilde
 
 ## Providers
 
-Implement:
+Implement (in scope):
 
 - TSETMC
 - Codal
+- Statistical Centre of Iran (SCI)
+
+Deferred (not in current scope; `DataSource` variants may remain for routing/`Unsupported`):
+
 - TGJU
-- Statistical Centre of Iran
 - Nobitex
 - Wallex
 
@@ -46,9 +49,11 @@ Do not invent API endpoints. Extract endpoint paths, request parameters, headers
 
 Preserve Python reference behavior for adjusted historical prices, corporate actions, intraday aggregation, trading dates and symbol normalization.
 
-Distinguish IRR, IRT and USDT. Use decimal arithmetic for monetary values.
+Distinguish IRR and IRT (Toman). Use decimal arithmetic for monetary values.
 
 Support Persian and Arabic character normalization, Jalali date inputs and Tehran timezone semantics.
+
+Client-wide defaults for display currency and calendar, with per-builder overrides. Candle timestamps remain Gregorian `DateTime<Utc>`.
 
 Represent missing financial information explicitly.
 
@@ -74,7 +79,7 @@ Support:
 - HistoryBuilder
 - SearchBuilder
 
-Add Iranian market-specific methods without changing the conventions of the shared API.
+Add Iranian market-specific methods (orderbook, Codal statements, SCI CPI, Jalali helpers, currency prefs) without changing the conventions of the shared API.
 
 ## Testing
 

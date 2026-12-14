@@ -5,7 +5,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use reqwest::Response;
-use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, CONNECTION, HeaderMap, HeaderName, HeaderValue};
 use serde::de::DeserializeOwned;
 use url::Url;
 
@@ -49,16 +49,8 @@ async fn throttle(host: &str, min_interval: Duration) {
     }
 }
 
-fn tsetmc_headers() -> HeaderMap {
+fn default_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("referer"),
-        HeaderValue::from_static("https://www.tsetmc.com/"),
-    );
-    headers.insert(
-        HeaderName::from_static("origin"),
-        HeaderValue::from_static("https://www.tsetmc.com"),
-    );
     headers.insert(
         ACCEPT,
         HeaderValue::from_static("application/json, text/plain, */*"),
@@ -67,13 +59,34 @@ fn tsetmc_headers() -> HeaderMap {
     headers
 }
 
+fn tsetmc_headers() -> HeaderMap {
+    let mut headers = default_headers();
+    headers.insert(
+        HeaderName::from_static("referer"),
+        HeaderValue::from_static("https://www.tsetmc.com/"),
+    );
+    headers.insert(
+        HeaderName::from_static("origin"),
+        HeaderValue::from_static("https://www.tsetmc.com"),
+    );
+    headers
+}
+
+/// Only the head of a body can be a WAF page; large HTML pages (SCI, Codal) may mention
+/// marker words further down.
+const BLOCK_SCAN_CHARS: usize = 4000;
+
 fn looks_blocked(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
+    let head = body
+        .char_indices()
+        .nth(BLOCK_SCAN_CHARS)
+        .map_or(body, |(idx, _)| &body[..idx]);
+    let lower = head.to_ascii_lowercase();
     BLOCK_MARKERS.iter().any(|marker| {
         if marker.is_ascii() {
             lower.contains(&marker.to_ascii_lowercase())
         } else {
-            body.contains(marker)
+            head.contains(marker)
         }
     })
 }
@@ -88,8 +101,9 @@ fn map_status(status: u16, url: &Url) -> YfError {
     }
 }
 
-async fn send_with_retry(
+async fn send_with_retry_http(
     client: &YfClient,
+    http: &reqwest::Client,
     url: &Url,
     headers: HeaderMap,
 ) -> Result<Response, YfError> {
@@ -100,7 +114,7 @@ async fn send_with_retry(
     loop {
         throttle(host, client.min_interval()).await;
 
-        let request = client.http().get(url.clone()).headers(headers.clone());
+        let request = http.get(url.clone()).headers(headers.clone());
         let result = request.send().await;
 
         match result {
@@ -139,13 +153,42 @@ async fn send_with_retry(
     }
 }
 
+async fn send_with_retry(
+    client: &YfClient,
+    url: &Url,
+    headers: HeaderMap,
+) -> Result<Response, YfError> {
+    send_with_retry_http(client, client.http(), url, headers).await
+}
+
 /// GET a TSETMC CDN JSON endpoint and deserialize the unwrapped payload.
 pub async fn tsetmc_get_json<T: DeserializeOwned>(
     client: &YfClient,
     path: &str,
 ) -> Result<T, YfError> {
+    tsetmc_get_json_with(client, path, tsetmc_headers()).await
+}
+
+/// Like [`tsetmc_get_json`], but asks the server to close the connection afterwards.
+///
+/// `cdn.tsetmc.com` pins a keep-alive connection to one backend, and a backend with a
+/// broken trade feed keeps failing; a fresh connection draws a backend again.
+pub async fn tsetmc_get_json_fresh<T: DeserializeOwned>(
+    client: &YfClient,
+    path: &str,
+) -> Result<T, YfError> {
+    let mut headers = tsetmc_headers();
+    headers.insert(CONNECTION, HeaderValue::from_static("close"));
+    tsetmc_get_json_with(client, path, headers).await
+}
+
+async fn tsetmc_get_json_with<T: DeserializeOwned>(
+    client: &YfClient,
+    path: &str,
+    headers: HeaderMap,
+) -> Result<T, YfError> {
     let url = client.tsetmc_base().join(path.trim_start_matches('/'))?;
-    let response = send_with_retry(client, &url, tsetmc_headers()).await?;
+    let response = send_with_retry(client, &url, headers).await?;
     let bytes = response.bytes().await?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|err| YfError::InvalidData(format!("non-utf8 body: {err}")))?;
@@ -154,6 +197,69 @@ pub async fn tsetmc_get_json<T: DeserializeOwned>(
     }
     let value: serde_json::Value = serde_json::from_str(text)?;
     unwrap_envelope(value)
+}
+
+/// GET text from an absolute URL or a path relative to the TSETMC legacy base.
+pub async fn tsetmc_get_text(client: &YfClient, url_or_path: &str) -> Result<String, YfError> {
+    let url = if url_or_path.starts_with("http://") || url_or_path.starts_with("https://") {
+        Url::parse(url_or_path)?
+    } else {
+        client
+            .tsetmc_old_base()
+            .join(url_or_path.trim_start_matches('/'))?
+    };
+    get_text(client, &url).await
+}
+
+/// GET JSON from an absolute URL (no TSETMC envelope unwrap unless single-key).
+pub async fn get_json<T: DeserializeOwned>(client: &YfClient, url: &Url) -> Result<T, YfError> {
+    let response = send_with_retry(client, url, default_headers()).await?;
+    let bytes = response.bytes().await?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|err| YfError::InvalidData(format!("non-utf8 body: {err}")))?;
+    if looks_blocked(text) {
+        return Err(YfError::Blocked(url.as_str().to_owned()));
+    }
+    serde_json::from_str(text).map_err(Into::into)
+}
+
+/// GET raw text from an absolute URL.
+pub async fn get_text(client: &YfClient, url: &Url) -> Result<String, YfError> {
+    get_text_with(client, url, false).await
+}
+
+/// GET raw text, optionally through the SCI client (accepts the incomplete SCI chain).
+pub async fn get_text_with(
+    client: &YfClient,
+    url: &Url,
+    use_sci_client: bool,
+) -> Result<String, YfError> {
+    let http = if use_sci_client {
+        client.sci_http()
+    } else {
+        client.http()
+    };
+    let response = send_with_retry_http(client, http, url, default_headers()).await?;
+    let text = response.text().await?;
+    if looks_blocked(&text) {
+        return Err(YfError::Blocked(url.as_str().to_owned()));
+    }
+    Ok(text)
+}
+
+/// GET raw bytes (SCI workbook download uses the SCI HTTP client).
+pub async fn get_bytes(
+    client: &YfClient,
+    url: &Url,
+    use_sci_client: bool,
+) -> Result<Vec<u8>, YfError> {
+    let http = if use_sci_client {
+        client.sci_http()
+    } else {
+        client.http()
+    };
+    let response = send_with_retry_http(client, http, url, default_headers()).await?;
+    Ok(response.bytes().await?.to_vec())
 }
 
 fn unwrap_envelope<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, YfError> {

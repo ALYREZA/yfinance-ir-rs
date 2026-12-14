@@ -1,0 +1,16 @@
+{
+ "symbol": "CPI",
+ "shortName": "CPI",
+ "longName": "شاخص قیمت مصرف کننده ... برمبنای سال پایه 100=1400",
+ "quoteType": "MACRO",
+ "exchange": "SCI",
+ "currency": null,
+ "frequency": "monthly",
+ "baseYear": 1400,
+ "dataset": "ts_national",
+ "regularMarketPrice": 121.0,
+ "previousClose": 110.0,
+ "monthlyInflation": 10.000000000000009,
+ "annualInflation": 20.999999999999996,
+ "lastPeriod": "2025-04-21"
+}

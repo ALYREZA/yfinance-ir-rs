@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- `HistoryBuilder`: display currency (`IRR` / `IRT`) and calendar overrides, `between_jalali`, Jalali `ytd`, TSETMC index history, SCI monthly CPI, and intraday bars (1m–90m) rebuilt from the trade feed with the Python retry schedule.
+- `Ticker::quote` / `info` / `fast_info`, `actions`, `orderbook`, `client_types`, `client_type_history`, `major_holders`, `options`, `option_chain`, `option_chain_on`.
+- Codal statements (`income_stmt`, `balance_sheet`, `cashflow`, their quarterly variants, `monthly_activity`) as `StatementTable`.
+- SCI CPI series (`CPI`, `CPI_URBAN`, `CPI_RURAL`) from the published workbook.
+- `SearchBuilder` and `DownloadBuilder` (concurrent, partial failures reported per symbol).
+- Golden outputs generated from the Python reference (`scripts/python_golden.py`) and offline tests comparing against them.
+
+### Changed
+
+- TGJU and crypto symbols resolve to `YfError::Unsupported` with an explicit message.
+- `Candle::close_unadj` always carries the raw close (previously the adjusted close when `auto_adjust(false)`).
+- Split actions use exact share-count fractions (e.g. `25/18`) instead of millionth rounding.
+
+### Documentation
+
+- Documented news publish-date mapping (`NewsArticle.published_at`): Codal
+  `publishDateTime_Gregorian` / `publishDateTime_DEven`, supervisor `dEven`+`hEven`,
+  and the current “Tehran wall time tagged as Utc” semantics in README,
+  `docs/data-sources.md`, `docs/architecture.md`, and `docs/compatibility.md`.
+- Scoped project docs to TSETMC + Codal + SCI (TGJU / crypto deferred).
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

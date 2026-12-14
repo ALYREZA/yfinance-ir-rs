@@ -1,4 +1,16 @@
 //! News articles for Iranian instruments (Codal filings + TSETMC supervisor messages).
+//!
+//! # Publish dates (`NewsArticle::published_at`)
+//!
+//! | Source | Upstream fields | Mapping |
+//! |--------|-----------------|--------|
+//! | Codal prepared | `publishDateTime_Gregorian`, else `publishDateTime_DEven` | Naive Gregorian wall time (or midnight on `dEven`) stored as `DateTime<Utc>` |
+//! | Supervisor message | `dEven` + `hEven` (`HHMMSS`, default `0`) | Same civil time tagged `Utc` |
+//!
+//! Upstream strings/`hEven` are Tehran session wall times **without** an offset.
+//! This module currently does **not** convert `Asia/Tehran → UTC`; the civil
+//! Y-M-D H:M:S is kept and labeled `Utc`. [`crate::CalendarPref`] does not
+//! affect news timestamps. See `docs/data-sources.md` § News dates.
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use paft::market::news::NewsArticle;
@@ -43,6 +55,9 @@ impl NewsBuilder {
     ///
     /// Combines Codal prepared filings and TSETMC supervisor messages, matching
     /// `yfinance-ir` `Ticker.news`. Either source may be empty if unavailable.
+    ///
+    /// Each [`NewsArticle::published_at`] is derived as described in the
+    /// [module docs](self#publish-dates-newsarticlepublished_at).
     ///
     /// # Errors
     ///

@@ -1,23 +1,56 @@
 //! Historical OHLCV builders for Iranian instruments.
+//!
+//! Daily bars come from each source's daily feed (TSETMC equities / funds / bonds /
+//! options, TSETMC indices, SCI CPI); TSETMC intraday bars are rebuilt from the trade
+//! feed. Prices are reverse-adjusted client-side for corporate actions, matching
+//! `yfinance_ir.history`.
 
-mod adjust;
+pub(crate) mod adjust;
+pub(crate) mod intraday;
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use paft::market::requests::history::{Interval, Range};
 use paft::market::responses::history::{
     AdjustmentAnchor, Candle, CorporateActionAdjustmentCauses, HistoryMeta, HistoryResponse, Ohlc,
     OhlcPriceBasis, PriceBasis,
 };
+use paft::money::Currency;
 
-use crate::core::{YfClient, YfError, irr, price_amount_from_f64, quantity_from_f64};
-use crate::providers::tsetmc;
-use crate::resolve::{InstrumentKind, ResolvedInstrument, resolve};
+use crate::core::prefs::{CalendarPref, DisplayCurrency};
+use crate::core::{
+    YfClient, YfError, deven_to_date, jalali_to_gregorian, no_currency, period_start,
+    price_amount_from_f64, price_amount_from_rial, quantity_from_f64, resolve_display_currency,
+};
+use crate::providers::{sci, tsetmc};
+use crate::resolve::{DataSource, InstrumentKind, ResolvedInstrument, resolve};
 
-use adjust::{actions_to_paft, adjust_factors, corporate_events, deven_to_date, on_next_bar};
+use adjust::{CorporateActions, actions_to_paft, adjust_factors, corporate_events, on_next_bar};
+
+const TEHRAN_UTC_OFFSET_SECONDS: i64 = 3 * 3600 + 30 * 60;
+
+/// Jalali `(year, month, day)` triple.
+pub(crate) type JalaliYmd = (i32, u32, u32);
 
 /// Fluent builder for a single-symbol history request.
+///
+/// ```no_run
+/// use yfinance_ir_rs::{CalendarPref, Currency, HistoryBuilder, Interval, YfClient};
+///
+/// # async fn run() -> Result<(), yfinance_ir_rs::YfError> {
+/// let client = YfClient::default();
+/// let candles = HistoryBuilder::new(&client, "فولاد")
+///     .between_jalali(1403, 1, 1, 1403, 7, 1)
+///     .currency(Currency::other("IRT").expect("valid code"))
+///     .calendar(CalendarPref::Jalali)
+///     .interval(Interval::D1)
+///     .fetch()
+///     .await?;
+/// # let _ = candles;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone)]
 pub struct HistoryBuilder {
     client: YfClient,
@@ -25,13 +58,17 @@ pub struct HistoryBuilder {
     range: Option<Range>,
     start: Option<DateTime<Utc>>,
     end: Option<DateTime<Utc>>,
+    jalali_window: Option<(JalaliYmd, JalaliYmd)>,
     interval: Interval,
     auto_adjust: bool,
     include_actions: bool,
+    currency: Option<Currency>,
+    calendar: Option<CalendarPref>,
 }
 
 impl HistoryBuilder {
-    /// Create a history builder for `symbol`.
+    /// Create a history builder for `symbol` (default: 6 months of daily bars,
+    /// auto-adjusted, actions included, client display prefs).
     #[must_use]
     pub fn new(client: &YfClient, symbol: impl Into<String>) -> Self {
         Self {
@@ -40,18 +77,25 @@ impl HistoryBuilder {
             range: Some(Range::M6),
             start: None,
             end: None,
+            jalali_window: None,
             interval: Interval::D1,
             auto_adjust: true,
             include_actions: true,
+            currency: None,
+            calendar: None,
         }
     }
 
-    /// Select a relative lookback range (clears absolute `between` bounds).
+    /// Select a relative lookback range (clears absolute bounds).
+    ///
+    /// [`Range::Ytd`] starts on 1 January ([`CalendarPref::Gregorian`]) or on
+    /// 1 Farvardin ([`CalendarPref::Jalali`]).
     #[must_use]
     pub const fn range(mut self, range: Range) -> Self {
         self.range = Some(range);
         self.start = None;
         self.end = None;
+        self.jalali_window = None;
         self
     }
 
@@ -61,10 +105,40 @@ impl HistoryBuilder {
         self.start = Some(start);
         self.end = Some(end);
         self.range = None;
+        self.jalali_window = None;
         self
     }
 
-    /// Bar interval. Only [`Interval::D1`] is implemented in this slice.
+    /// Select an absolute `[start, end)` window with Jalali calendar dates.
+    ///
+    /// Dates are validated when the request runs; an impossible Jalali date yields
+    /// [`YfError::InvalidData`].
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn between_jalali(
+        mut self,
+        start_year: i32,
+        start_month: u32,
+        start_day: u32,
+        end_year: i32,
+        end_month: u32,
+        end_day: u32,
+    ) -> Self {
+        self.jalali_window = Some((
+            (start_year, start_month, start_day),
+            (end_year, end_month, end_day),
+        ));
+        self.start = None;
+        self.end = None;
+        self.range = None;
+        self
+    }
+
+    /// Bar interval.
+    ///
+    /// TSETMC instruments support [`Interval::D1`] and intraday `1m`, `2m`, `5m`, `15m`,
+    /// `30m`, `1h` (= `60m`) and `90m` (at most 92 days per call). Indices support
+    /// `1d` only; SCI CPI supports `1d` and `1mo` (both monthly).
     #[must_use]
     pub const fn interval(mut self, interval: Interval) -> Self {
         self.interval = interval;
@@ -85,6 +159,20 @@ impl HistoryBuilder {
         self
     }
 
+    /// Override the display currency (`IRR` or `IRT`); defaults to the client pref.
+    #[must_use]
+    pub fn currency(mut self, currency: Currency) -> Self {
+        self.currency = Some(currency);
+        self
+    }
+
+    /// Override the calendar preference; defaults to the client pref.
+    #[must_use]
+    pub const fn calendar(mut self, calendar: CalendarPref) -> Self {
+        self.calendar = Some(calendar);
+        self
+    }
+
     /// Fetch candles only.
     ///
     /// # Errors
@@ -96,181 +184,169 @@ impl HistoryBuilder {
     /// Fetch candles, actions, and metadata.
     ///
     /// # Errors
-    /// Propagates resolve, transport, and mapping failures.
+    /// Returns [`YfError::Unsupported`] for interval/provider combinations without data
+    /// (e.g. intraday index bars), [`YfError::InvalidParams`] for invalid windows, or
+    /// resolve / transport / mapping failures.
     pub async fn fetch_full(&self) -> Result<HistoryResponse, YfError> {
-        if self.interval != Interval::D1 {
-            return Err(YfError::Unsupported(format!(
-                "interval {:?} is not implemented yet (daily TSETMC only in this slice)",
-                self.interval
-            )));
-        }
-
         let instrument = resolve(&self.client, &self.symbol).await?;
-        if !instrument.is_tsetmc() {
-            return Err(YfError::Unsupported(format!(
-                "history for {:?} is not implemented in this crate slice",
-                instrument.source
-            )));
-        }
-        if instrument.kind == InstrumentKind::Index {
-            return Err(YfError::Unsupported(
-                "index history is not implemented in this crate slice".into(),
-            ));
-        }
+        self.fetch_resolved(&instrument).await
+    }
 
-        fetch_tsetmc_daily(&self.client, &instrument, self).await
+    pub(crate) async fn fetch_resolved(
+        &self,
+        instrument: &ResolvedInstrument,
+    ) -> Result<HistoryResponse, YfError> {
+        let display = self.display_currency()?;
+        let window = self.window(tehran_today())?;
+        let intraday = intraday::bucket_seconds(self.interval);
+
+        match (instrument.source, instrument.kind) {
+            (DataSource::Tsetmc, InstrumentKind::Index) => {
+                if self.interval != Interval::D1 {
+                    return Err(YfError::Unsupported(format!(
+                        "interval {:?} is not supported for an index: TSETMC publishes no index trades",
+                        self.interval
+                    )));
+                }
+                fetch_index_daily(&self.client, instrument, window).await
+            }
+            (
+                DataSource::Tsetmc,
+                InstrumentKind::Equity
+                | InstrumentKind::Etf
+                | InstrumentKind::Bond
+                | InstrumentKind::Option,
+            ) => {
+                if self.interval == Interval::D1 {
+                    fetch_tsetmc_daily(&self.client, instrument, self, window, display).await
+                } else if let Some(bucket) = intraday {
+                    fetch_tsetmc_intraday(&self.client, instrument, self, window, display, bucket)
+                        .await
+                } else {
+                    Err(unsupported_interval(self.interval, "TSETMC"))
+                }
+            }
+            (DataSource::Sci, _) => {
+                if !matches!(self.interval, Interval::D1 | Interval::M1) {
+                    return Err(unsupported_interval(self.interval, "SCI"));
+                }
+                fetch_sci_monthly(&self.client, instrument, window).await
+            }
+            (source, kind) => Err(YfError::Unsupported(format!(
+                "history is not available for {kind:?} instruments from {source:?}"
+            ))),
+        }
+    }
+
+    pub(crate) fn display_currency(&self) -> Result<DisplayCurrency, YfError> {
+        resolve_display_currency(self.currency.as_ref(), self.client.display_currency())
+    }
+
+    pub(crate) fn calendar_pref(&self) -> CalendarPref {
+        self.calendar.unwrap_or_else(|| self.client.calendar())
+    }
+
+    /// `[start, end)` dates of the request (`None` = unbounded).
+    pub(crate) fn window(&self, today: NaiveDate) -> Result<Window, YfError> {
+        if let Some((s, e)) = self.jalali_window {
+            let start = jalali_to_gregorian(s.0, s.1, s.2)?;
+            let end = jalali_to_gregorian(e.0, e.1, e.2)?;
+            if end <= start {
+                return Err(YfError::InvalidParams(
+                    "history end must be after start".into(),
+                ));
+            }
+            return Ok(Window {
+                start: Some(start),
+                end: Some(end),
+                instants: None,
+            });
+        }
+        if let (Some(start), Some(end)) = (self.start, self.end) {
+            if end <= start {
+                return Err(YfError::InvalidParams(
+                    "history end must be after start".into(),
+                ));
+            }
+            return Ok(Window {
+                start: Some(start.date_naive()),
+                end: Some(
+                    end.date_naive()
+                        .succ_opt()
+                        .unwrap_or_else(|| end.date_naive()),
+                ),
+                instants: Some((start, end)),
+            });
+        }
+        let token = range_token(self.range.unwrap_or(Range::Max))?;
+        Ok(Window {
+            start: period_start(token, today, self.calendar_pref())?,
+            end: None,
+            instants: None,
+        })
     }
 }
 
-#[allow(clippy::too_many_lines)]
-async fn fetch_tsetmc_daily(
-    client: &YfClient,
-    instrument: &ResolvedInstrument,
-    req: &HistoryBuilder,
-) -> Result<HistoryResponse, YfError> {
-    let mut codes = instrument.alt_ins_codes.clone();
-    codes.push(instrument.ins_code.clone());
+/// Request window: day bounds (`end` exclusive) plus exact instants for `between`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub start: Option<NaiveDate>,
+    pub end: Option<NaiveDate>,
+    pub instants: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
 
-    let mut bars = Vec::new();
-    for code in &codes {
-        match tsetmc::closing_price_daily_list(client, code, 0).await {
-            Ok(rows) => bars.extend(rows),
-            Err(YfError::MissingData(_) | YfError::NotFound(_) | YfError::ServerError { .. }) => {}
-            Err(err) => return Err(err),
+impl Window {
+    fn contains_day(&self, day: NaiveDate) -> bool {
+        self.start.is_none_or(|s| day >= s) && self.end.is_none_or(|e| day < e)
+    }
+
+    fn contains_ts(&self, ts: DateTime<Utc>) -> bool {
+        self.instants.is_none_or(|(s, e)| ts >= s && ts < e)
+    }
+}
+
+pub(crate) fn tehran_today() -> NaiveDate {
+    Utc::now()
+        .with_timezone(&chrono_tz::Asia::Tehran)
+        .date_naive()
+}
+
+fn unsupported_interval(interval: Interval, provider: &str) -> YfError {
+    YfError::Unsupported(format!(
+        "interval {interval:?} is not supported for a {provider} instrument"
+    ))
+}
+
+fn range_token(range: Range) -> Result<&'static str, YfError> {
+    Ok(match range {
+        Range::D1 => "1d",
+        Range::D5 => "5d",
+        Range::M1 => "1mo",
+        Range::M3 => "3mo",
+        Range::M6 => "6mo",
+        Range::Y1 => "1y",
+        Range::Y2 => "2y",
+        Range::Y5 => "5y",
+        Range::Y10 => "10y",
+        Range::Ytd => "ytd",
+        Range::Max => "max",
+        other => {
+            return Err(YfError::Unsupported(format!(
+                "range {other:?} is not supported (use 1d..10y, ytd or max)"
+            )));
         }
-    }
-    if bars.is_empty() {
-        return Ok(empty_response());
-    }
-
-    // Primary InsCode is appended last so it wins on overlapping dates.
-    let mut by_date = BTreeMap::new();
-    for bar in bars {
-        by_date.insert(bar.d_even, bar);
-    }
-    let bars: Vec<_> = by_date.into_values().collect();
-
-    let mut dates = Vec::new();
-    let mut opens = Vec::new();
-    let mut highs = Vec::new();
-    let mut lows = Vec::new();
-    let mut closes = Vec::new();
-    let mut volumes = Vec::new();
-
-    for bar in &bars {
-        let volume = bar.q_tot_tran5_j.unwrap_or(0.0);
-        let count = bar.z_tot_tran.unwrap_or(0.0);
-        if volume == 0.0 && count == 0.0 {
-            continue;
-        }
-        let date = deven_to_date(bar.d_even)?;
-        dates.push(date);
-        opens.push(bar.price_first.unwrap_or(0.0));
-        highs.push(bar.price_max.unwrap_or(0.0));
-        lows.push(bar.price_min.unwrap_or(0.0));
-        closes.push(bar.p_closing.unwrap_or(0.0));
-        volumes.push(volume);
-    }
-
-    let corporate = corporate_events(client, instrument).await?;
-    let factors = adjust_factors(&dates, &corporate.ratios);
-    let div_on_bars = on_next_bar(&dates, &corporate.dividends);
-    let split_on_bars = on_next_bar(&dates, &corporate.splits);
-
-    let (start_date, end_date) = window_bounds(req)?;
-
-    let currency = irr()?;
-    let mut candles = Vec::new();
-    let mut kept_dates = Vec::new();
-    let mut kept_divs = Vec::new();
-    let mut kept_splits = Vec::new();
-
-    for i in 0..dates.len() {
-        if let Some(start) = start_date
-            && dates[i] < start
-        {
-            continue;
-        }
-        if let Some(end) = end_date
-            && dates[i] >= end
-        {
-            continue;
-        }
-
-        let factor = factors[i];
-        let (open, high, low, close, close_unadj) = if req.auto_adjust {
-            (
-                opens[i] * factor,
-                highs[i] * factor,
-                lows[i] * factor,
-                closes[i] * factor,
-                Some(closes[i]),
-            )
-        } else {
-            (
-                opens[i],
-                highs[i],
-                lows[i],
-                closes[i],
-                Some(closes[i] * factor),
-            )
-        };
-
-        let Some(open_p) = price_amount_from_f64(open) else {
-            continue;
-        };
-        let Some(high_p) = price_amount_from_f64(high) else {
-            continue;
-        };
-        let Some(low_p) = price_amount_from_f64(low) else {
-            continue;
-        };
-        let Some(close_p) = price_amount_from_f64(close) else {
-            continue;
-        };
-        let close_unadj_p = close_unadj.and_then(price_amount_from_f64);
-
-        let ts = Utc.from_utc_datetime(&dates[i].and_hms_opt(0, 0, 0).expect("midnight"));
-
-        candles.push(Candle {
-            ts,
-            currency: currency.clone(),
-            ohlc: Ohlc::new(open_p, high_p, low_p, close_p),
-            close_unadj: close_unadj_p,
-            volume: quantity_from_f64(volumes[i]),
-            provider: (),
-        });
-        kept_dates.push(dates[i]);
-        kept_divs.push(div_on_bars[i]);
-        kept_splits.push(split_on_bars[i]);
-    }
-
-    let actions = if req.include_actions {
-        actions_to_paft(&kept_dates, &kept_divs, &kept_splits, &currency)?
-    } else {
-        Vec::new()
-    };
-
-    let price_basis = if req.auto_adjust && !corporate.ratios.is_empty() {
-        OhlcPriceBasis::uniform(PriceBasis::CorporateActionAdjusted {
-            anchor: AdjustmentAnchor::ProviderLatestBasis,
-            causes: CorporateActionAdjustmentCauses::splits()
-                .union(CorporateActionAdjustmentCauses::dividends()),
-        })
-    } else {
-        OhlcPriceBasis::raw()
-    };
-
-    Ok(HistoryResponse {
-        candles,
-        actions,
-        price_basis,
-        meta: Some(HistoryMeta {
-            timezone: Some(chrono_tz::Asia::Tehran),
-            utc_offset_seconds: Some(3 * 3600 + 30 * 60),
-        }),
-        provider: (),
     })
+}
+
+const fn tehran_meta() -> HistoryMeta {
+    HistoryMeta {
+        timezone: Some(chrono_tz::Asia::Tehran),
+        utc_offset_seconds: Some(TEHRAN_UTC_OFFSET_SECONDS),
+    }
+}
+
+fn midnight_utc(day: NaiveDate) -> DateTime<Utc> {
+    Utc.from_utc_datetime(&day.and_time(chrono::NaiveTime::MIN))
 }
 
 const fn empty_response() -> HistoryResponse {
@@ -278,55 +354,324 @@ const fn empty_response() -> HistoryResponse {
         candles: Vec::new(),
         actions: Vec::new(),
         price_basis: OhlcPriceBasis::raw(),
-        meta: Some(HistoryMeta {
-            timezone: Some(chrono_tz::Asia::Tehran),
-            utc_offset_seconds: Some(3 * 3600 + 30 * 60),
-        }),
+        meta: Some(tehran_meta()),
         provider: (),
     }
 }
 
-fn window_bounds(req: &HistoryBuilder) -> Result<(Option<NaiveDate>, Option<NaiveDate>), YfError> {
-    if let (Some(start), Some(end)) = (req.start, req.end) {
-        if end <= start {
-            return Err(YfError::InvalidParams(
-                "history end must be after start".into(),
-            ));
-        }
-        return Ok((Some(start.date_naive()), Some(end.date_naive())));
+const fn adjusted_basis(adjusted: bool) -> OhlcPriceBasis {
+    if adjusted {
+        OhlcPriceBasis::uniform(PriceBasis::CorporateActionAdjusted {
+            anchor: AdjustmentAnchor::ProviderLatestBasis,
+            causes: CorporateActionAdjustmentCauses::splits()
+                .union(CorporateActionAdjustmentCauses::dividends()),
+        })
+    } else {
+        OhlcPriceBasis::raw()
     }
-    if let Some(range) = req.range {
-        let end = Utc::now().date_naive();
-        let start = range_start(range, end)?;
-        return Ok((Some(start), Some(end.succ_opt().unwrap_or(end))));
-    }
-    Ok((None, None))
 }
 
-fn range_start(range: Range, end: NaiveDate) -> Result<NaiveDate, YfError> {
-    let days = match range {
-        Range::D1 => 1,
-        Range::D5 => 5,
-        Range::M1 => 31,
-        Range::M3 => 92,
-        Range::M6 => 183,
-        Range::Y1 => 366,
-        Range::Y2 => 732,
-        Range::Y5 => 1827,
-        Range::Y10 => 3653,
-        Range::Ytd => {
-            return Ok(NaiveDate::from_ymd_opt(end.year(), 1, 1).unwrap_or(end));
+/// One raw bar (Rial prices) before adjustment and display scaling.
+struct RawBar {
+    day: NaiveDate,
+    ts: DateTime<Utc>,
+    open: f64,
+    high: f64,
+    low: f64,
+    close: f64,
+    volume: f64,
+}
+
+/// Adjust, scale and tag raw bars; `div_on_bars` / `split_on_bars` align with `bars`.
+fn assemble(
+    bars: &[RawBar],
+    corporate: &CorporateActions,
+    div_on_bars: &[f64],
+    split_on_bars: &[f64],
+    req: &HistoryBuilder,
+    window: Window,
+    display: DisplayCurrency,
+) -> Result<HistoryResponse, YfError> {
+    let days: Vec<NaiveDate> = bars.iter().map(|b| b.day).collect();
+    let factors = adjust_factors(&days, &corporate.ratios);
+    let currency = display.to_currency()?;
+
+    let mut candles = Vec::new();
+    let mut kept_days = Vec::new();
+    let mut kept_divs = Vec::new();
+    let mut kept_splits = Vec::new();
+    for (i, bar) in bars.iter().enumerate() {
+        if !window.contains_day(bar.day) || !window.contains_ts(bar.ts) {
+            continue;
         }
-        Range::Max => {
-            return Ok(NaiveDate::from_ymd_opt(1970, 1, 1).unwrap_or(end));
-        }
-        other => {
-            return Err(YfError::Unsupported(format!(
-                "range {other:?} is not mapped yet"
-            )));
-        }
+        let scale = if req.auto_adjust { factors[i] } else { 1.0 };
+        let price = |v: f64| price_amount_from_rial(v * scale, display);
+        let (Some(open), Some(high), Some(low), Some(close)) = (
+            price(bar.open),
+            price(bar.high),
+            price(bar.low),
+            price(bar.close),
+        ) else {
+            continue;
+        };
+        candles.push(Candle {
+            ts: bar.ts,
+            currency: currency.clone(),
+            ohlc: Ohlc::new(open, high, low, close),
+            close_unadj: price_amount_from_rial(bar.close, display),
+            volume: quantity_from_f64(bar.volume),
+            provider: (),
+        });
+        kept_days.push(bar.day);
+        kept_divs.push(div_on_bars[i]);
+        kept_splits.push(split_on_bars[i]);
+    }
+
+    let actions = if req.include_actions {
+        actions_to_paft(&kept_days, &kept_divs, &kept_splits, display)?
+    } else {
+        Vec::new()
     };
-    Ok(end
-        .checked_sub_signed(chrono::Duration::days(days))
-        .unwrap_or(end))
+
+    Ok(HistoryResponse {
+        candles,
+        actions,
+        price_basis: adjusted_basis(req.auto_adjust && !corporate.ratios.is_empty()),
+        meta: Some(tehran_meta()),
+        provider: (),
+    })
+}
+
+async fn fetch_tsetmc_daily(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    req: &HistoryBuilder,
+    window: Window,
+    display: DisplayCurrency,
+) -> Result<HistoryResponse, YfError> {
+    let mut codes = instrument.alt_ins_codes.clone();
+    codes.push(instrument.ins_code.clone());
+
+    // Primary InsCode is fetched last so it wins on overlapping dates.
+    let mut by_date = BTreeMap::new();
+    for code in &codes {
+        match tsetmc::closing_price_daily_list(client, code, 0).await {
+            Ok(rows) => {
+                for row in rows {
+                    by_date.insert(row.d_even, row);
+                }
+            }
+            Err(YfError::MissingData(_) | YfError::NotFound(_) | YfError::ServerError { .. }) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    if by_date.is_empty() {
+        return Ok(empty_response());
+    }
+
+    let mut bars = Vec::new();
+    for row in by_date.into_values() {
+        let volume = row.q_tot_tran5_j.unwrap_or(0.0);
+        let count = row.z_tot_tran.unwrap_or(0.0);
+        // Non-trading calendar rows carry zero volume and zero trade count.
+        if volume == 0.0 && count == 0.0 {
+            continue;
+        }
+        let (Some(open), Some(high), Some(low), Some(close)) =
+            (row.price_first, row.price_max, row.price_min, row.p_closing)
+        else {
+            continue;
+        };
+        let day = deven_to_date(row.d_even)?;
+        bars.push(RawBar {
+            day,
+            ts: midnight_utc(day),
+            open,
+            high,
+            low,
+            close,
+            volume,
+        });
+    }
+
+    let corporate = corporate_events(client, instrument).await?;
+    let days: Vec<NaiveDate> = bars.iter().map(|b| b.day).collect();
+    let divs = on_next_bar(&days, &corporate.dividends);
+    let splits = on_next_bar(&days, &corporate.splits);
+    assemble(&bars, &corporate, &divs, &splits, req, window, display)
+}
+
+async fn fetch_tsetmc_intraday(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    req: &HistoryBuilder,
+    window: Window,
+    display: DisplayCurrency,
+    bucket: u32,
+) -> Result<HistoryResponse, YfError> {
+    let (first, last) = intraday::window(window.start, window.end, tehran_today())?;
+    let (raw, sessions) = intraday::bars(client, instrument, first, last, bucket).await?;
+    if raw.is_empty() {
+        return Ok(empty_response());
+    }
+    let mut bars = Vec::with_capacity(raw.len());
+    for bar in raw {
+        let ts = chrono_tz::Asia::Tehran
+            .from_local_datetime(&bar.start)
+            .earliest()
+            .ok_or_else(|| YfError::InvalidData(format!("bad Tehran time {}", bar.start)))?
+            .with_timezone(&Utc);
+        bars.push(RawBar {
+            day: bar.start.date(),
+            ts,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+            volume: bar.volume,
+        });
+    }
+    let corporate = corporate_events(client, instrument).await?;
+    let days: Vec<NaiveDate> = bars.iter().map(|b| b.day).collect();
+    let divs = intraday::on_session_then_bar(&sessions, &days, &corporate.dividends);
+    let splits = intraday::on_session_then_bar(&sessions, &days, &corporate.splits);
+    assemble(&bars, &corporate, &divs, &splits, req, window, display)
+}
+
+/// Index candles: TSETMC publishes close/high/low only, so `Open = Close`; no volume.
+async fn fetch_index_daily(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    window: Window,
+) -> Result<HistoryResponse, YfError> {
+    let rows = tsetmc::index_history(client, &instrument.ins_code).await?;
+    let mut by_date = BTreeMap::new();
+    for row in rows {
+        if let Some(d) = row.d_even {
+            by_date.insert(d, row);
+        }
+    }
+    let currency = no_currency()?;
+    let mut candles = Vec::new();
+    for (d_even, row) in by_date {
+        let day = deven_to_date(d_even)?;
+        let ts = midnight_utc(day);
+        if !window.contains_day(day) || !window.contains_ts(ts) {
+            continue;
+        }
+        let (Some(close), Some(high), Some(low)) = (
+            row.x_niv_inu_cl_mres_ibs.and_then(price_amount_from_f64),
+            row.x_niv_inu_ph_mres_ibs.and_then(price_amount_from_f64),
+            row.x_niv_inu_pb_mres_ibs.and_then(price_amount_from_f64),
+        ) else {
+            continue;
+        };
+        candles.push(Candle {
+            ts,
+            currency: currency.clone(),
+            ohlc: Ohlc::new(close.clone(), high, low, close),
+            close_unadj: None,
+            volume: None,
+            provider: (),
+        });
+    }
+    Ok(HistoryResponse {
+        candles,
+        actions: Vec::new(),
+        price_basis: OhlcPriceBasis::raw(),
+        meta: Some(tehran_meta()),
+        provider: (),
+    })
+}
+
+/// CPI candles: one monthly level, so `O = H = L = C`; no volume.
+async fn fetch_sci_monthly(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    window: Window,
+) -> Result<HistoryResponse, YfError> {
+    let series = sci::series(client, &instrument.ins_code).await?;
+    let currency = no_currency()?;
+    let mut candles = Vec::new();
+    for (day, level) in series.observations {
+        let ts = midnight_utc(day);
+        if !window.contains_day(day) || !window.contains_ts(ts) {
+            continue;
+        }
+        let Some(price) = price_amount_from_f64(level) else {
+            continue;
+        };
+        candles.push(Candle {
+            ts,
+            currency: currency.clone(),
+            ohlc: Ohlc::new(price.clone(), price.clone(), price.clone(), price),
+            close_unadj: None,
+            volume: None,
+            provider: (),
+        });
+    }
+    Ok(HistoryResponse {
+        candles,
+        actions: Vec::new(),
+        price_basis: OhlcPriceBasis::raw(),
+        meta: Some(tehran_meta()),
+        provider: (),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn builder() -> HistoryBuilder {
+        HistoryBuilder::new(&YfClient::default(), "فولاد")
+    }
+
+    #[test]
+    fn ytd_follows_calendar_pref() {
+        let today = NaiveDate::from_ymd_opt(2024, 6, 1).unwrap();
+        let greg = builder().range(Range::Ytd).window(today).unwrap();
+        assert_eq!(greg.start, NaiveDate::from_ymd_opt(2024, 1, 1));
+        let jal = builder()
+            .range(Range::Ytd)
+            .calendar(CalendarPref::Jalali)
+            .window(today)
+            .unwrap();
+        assert_eq!(jal.start, NaiveDate::from_ymd_opt(2024, 3, 20));
+        assert_eq!(jal.end, None);
+    }
+
+    #[test]
+    fn jalali_window_converts_and_validates() {
+        let w = builder()
+            .between_jalali(1403, 1, 1, 1403, 7, 1)
+            .window(tehran_today())
+            .unwrap();
+        assert_eq!(w.start, NaiveDate::from_ymd_opt(2024, 3, 20));
+        assert_eq!(w.end, NaiveDate::from_ymd_opt(2024, 9, 22));
+        assert!(
+            builder()
+                .between_jalali(1403, 7, 1, 1403, 1, 1)
+                .window(tehran_today())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn max_range_is_unbounded() {
+        let w = builder().range(Range::Max).window(tehran_today()).unwrap();
+        assert_eq!((w.start, w.end), (None, None));
+    }
+
+    #[test]
+    fn currency_override_beats_client_default() {
+        let irt = DisplayCurrency::Irt.to_currency().unwrap();
+        assert_eq!(builder().display_currency().unwrap(), DisplayCurrency::Irr);
+        assert_eq!(
+            builder().currency(irt).display_currency().unwrap(),
+            DisplayCurrency::Irt
+        );
+        let usd = crate::core::currency_from_code("USD").unwrap();
+        assert!(builder().currency(usd).display_currency().is_err());
+    }
 }

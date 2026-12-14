@@ -11,47 +11,63 @@ Pinned Rust reference: `bad87d52e0bf7338c9fb7a005c2fbaf1e0259fe1` (`yfinance-rs`
 - No Python at runtime.
 - Tokio + Reqwest + Serde; decimal money via `paft` / `rust_decimal`.
 - Typed errors; never fabricate missing values.
-- Automatic provider selection through symbol resolution.
+- Automatic provider selection through symbol resolution (TSETMC / SCI; Codal via equity tickers).
+- Client-wide display currency and calendar prefs with per-builder overrides.
 - Offline-first tests using recorded fixtures from the Python package.
 
 ## Module boundaries
 
 ```
-Public API          Ticker, HistoryBuilder, (later Download/Search/…)
+Public API          Ticker, HistoryBuilder, DownloadBuilder, SearchBuilder, …
         │
 Resolve             normalize + Instrument + provider routing
         │
-History / feature   adjust, assemble, period windowing
+History / feature   adjust, assemble, period windowing, fundamentals
         │
-Providers           tsetmc | tgju | sci | codal | crypto   (wire + HTTP paths)
+Providers           tsetmc | sci | codal   (wire + HTTP paths)
         │
-Core                YfClient, net, retry, errors, conversions
+Core                YfClient, prefs, net, retry, errors, conversions
         │
 paft                Candle, Ohlc, Action, Currency, Money, Interval, Range, …
 ```
 
 | Layer | Crate path | Responsibility |
 |-------|------------|----------------|
-| Public façade | `ticker`, `history`, `lib` re-exports | yfinance-rs-like builders and methods |
-| Resolve | `resolve` | Persian normalize, Instrument, cache, provider kind |
-| Providers | `providers::*` | Exact upstream URLs, headers, Serde wire types, unwrap envelopes |
-| History transforms | `history` | Daily fetch, corporate-action factors, candle assembly |
-| Core | `core` | Client builder, HTTP GET, retry/backoff, `YfError`, f64→Decimal helpers |
+| Public façade | `ticker`, `history`, `download`, `search`, `quote`, `fundamentals`, `lib` | yfinance-rs-like builders and methods |
+| Resolve | `resolve` | Persian normalize, Instrument, CPI aliases, TSETMC routing |
+| Providers | `providers::{tsetmc,codal,sci}` | Exact upstream URLs, headers, Serde wire types |
+| History transforms | `history` | Daily/index/intraday/SCI fetch, corporate-action factors |
+| Core | `core` | Client builder, prefs, HTTP GET, retry, `YfError`, currency/date helpers |
 | Domain models | `paft` (+ thin IR extensions only when needed) | Public financial types |
 
 Provider modules must not leak into the public API except through documented
 builders. Wire structs stay `pub(crate)`.
 
-## Public API (initial vertical slice)
+## Date and currency prefs
+
+- `DisplayCurrency::{Irr, Irt}` — default Rial; IRT = Rial ÷ 10. SCI index levels ignore currency.
+- `CalendarPref::{Gregorian, Jalali}` — affects period/`ytd` (1 Farvardin), Jalali string parsing, optional Jalali labels. **`Candle.ts` stays Gregorian `DateTime<Utc>`.**
+- Set on `YfClientBuilder`; override on builders via `.currency(...)` / `.calendar(...)`.
+- **News** ignores calendar/currency prefs. See [News dates](data-sources.md#news-dates):
+  Codal uses `publishDateTime_Gregorian` (fallback `publishDateTime_DEven`);
+  supervisor messages use `dEven` + `hEven`. Both land on `NewsArticle.published_at`
+  as civil wall time tagged `Utc` (Tehran offset not applied yet).
+
+## Public API
 
 ```rust
-let client = YfClient::default();
+let client = YfClient::builder()
+    .display_currency(DisplayCurrency::Irt)
+    .calendar(CalendarPref::Jalali)
+    .build()?;
+
 let ticker = Ticker::new(&client, "فولاد");
 let candles = ticker.history(Some(Range::M6), Some(Interval::D1), false).await?;
 
 let candles = HistoryBuilder::new(&client, "فولاد")
+    .currency(Currency::other("IRT"))
+    .between_jalali(1403, 1, 1, 1403, 7, 1)
     .auto_adjust(true)
-    .actions(true)
     .fetch()
     .await?;
 ```
@@ -59,25 +75,20 @@ let candles = HistoryBuilder::new(&client, "فولاد")
 Construction conventions match `yfinance-rs`:
 
 1. `YfClient::default()` or `YfClient::builder()…build()?`
-2. `Ticker::new(&client, symbol)` or `HistoryBuilder::new(&client, symbol)`
+2. `Ticker::new(&client, symbol)` or feature builders
 3. Fluent setters returning `Self`
 4. Terminal `async` `fetch` / `history`
-
-Iranian-specific knobs (Jalali column, crypto exchange preference, etc.) are
-added as extra builder methods without renaming shared methods.
 
 ## Client
 
 `YfClient` owns a shared `reqwest::Client` (via `Arc`), default timeouts, retry
-config, optional response cache, and configurable base URLs (so tests can point
-at `httpmock`).
+config, display prefs, and configurable base URLs (TSETMC, Codal, SCI) for tests.
 
 TSETMC requests always attach Origin/Referer. Other hosts use the shared UA only.
 
 ## Errors
 
-Hand-rolled `YfError` (same spirit as `yfinance-rs`; `thiserror` may be used
-internally but the public enum mirrors the reference style):
+Hand-rolled `YfError` (same spirit as `yfinance-rs`):
 
 - Transport: `Http`, `Status`, `RateLimited`, `ServerError`, `Blocked`
 - Data: `NotFound`, `MissingData`, `InvalidData`, `Json`, `Url`
@@ -88,31 +99,26 @@ internally but the public enum mirrors the reference style):
 
 | Source | Unit |
 |--------|------|
-| TSETMC / TGJU / options | IRR (Rial) — ISO via `paft` |
-| Crypto `*-IRT` | IRT (Toman) — `Currency::other("IRT")` when needed |
-| Crypto `*-USDT` | USDT |
+| TSETMC / options / Codal amounts | IRR (Rial) by default; switchable to IRT |
 | SCI | dimensionless index (not money) |
+
+## Deferred providers
+
+TGJU and crypto (`DataSource::Tgju` / `Crypto`) resolve to `YfError::Unsupported`
+until implemented. Symbol grammar for crypto pairs is still recognized so callers
+get a clear unsupported error rather than a silent TSETMC miss.
 
 ## Testing layout
 
 ```
 tests/
   fixtures/          # copied / licensed from yfinance-ir fixtures
-  common.rs          # httpmock helpers, fixture loaders
-  history_tsetmc.rs  # offline daily + adjust parity
+  common/            # httpmock helpers, fixture loaders
+  history_tsetmc.rs
+  …
 ```
 
-Feature `test-mode` may later enable fixture recording (`YF_RECORD=1`). Live
-tests stay behind `YF_LIVE=1` and are ignored by default.
-
-## Incremental roadmap
-
-1. **Done in first slice:** core client + resolve (TSETMC) + daily adjusted history.
-2. Quote / info / search / download.
-3. Intraday trade rebuild.
-4. TGJU, SCI, Codal, crypto providers.
-5. Options, holders, fundamentals façades (news Done in 0.2.0).
-6. Golden file parity harness against Python outputs.
+Live tests stay behind `YF_LIVE=1` and are ignored by default.
 
 ## Licensing
 

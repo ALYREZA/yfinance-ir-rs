@@ -7,53 +7,56 @@ Upstream references (pinned for this crate revision):
 | Python behavior | `../yfinance-ir` | `6e9f039acb9fd017259f2d52357e0336fb6fa1d7` | `2026.11.3` |
 | Rust API / engineering | `../yfinance-rs` | `bad87d52e0bf7338c9fb7a005c2fbaf1e0259fe1` | `0.9.1` |
 
-Status legend: **Done** · **Partial** · **Planned** · **N/A** (Yahoo-only concept with no Iranian equivalent)
+**In-scope providers:** TSETMC, Codal, SCI.  
+**Deferred:** TGJU, Nobitex, Wallex.
+
+Status legend: **Done** · **Partial** · **Planned** · **Deferred** · **N/A**
 
 ## Public façade (yfinance-rs shape)
 
 | Capability | yfinance-rs | yfinance-ir (Python) | yfinance-ir-rs | Notes |
 |------------|-------------|----------------------|----------------|-------|
-| `YfClient::default` / `builder` | Yes | No dedicated client (shared `requests.Session`) | Done | Async `reqwest` client with TSETMC headers / retry |
+| `YfClient::default` / `builder` | Yes | No dedicated client | Done | + `display_currency` / `calendar` prefs |
 | `Ticker::new` | Yes | `Ticker(symbol)` | Done | Takes `&YfClient` |
-| `Ticker::history` | Yes | `Ticker.history(**kwargs)` | Done | Daily TSETMC equity path first |
-| `HistoryBuilder` | Yes | Internal `history.history()` | Done | `range` / `between` / `interval` / `auto_adjust` / `actions` |
-| `Ticker::quote` | Yes | via `info` / closing price | Planned | TSETMC `GetClosingPriceInfo` |
-| `Ticker::info` / `fast_info` | Yes | `Ticker.info` | Planned | Equity / ETF / index / TGJU / SCI / crypto shapes |
-| `Ticker::actions` | Yes | `dividends` / `splits` / `actions` | Partial | Computed inside history; dedicated API next |
-| `DownloadBuilder` | Yes | `download()` / `Tickers` | Planned | Concurrent multi-symbol |
-| `SearchBuilder` | Yes | `Search` | Planned | TSETMC instrument search |
-| Quotes batch builder | Yes | N/A | Planned | Optional convenience |
-| Fundamentals builders | Yes (Yahoo) | Codal statements | Planned | Codal letter → sheet parse |
-| Options | Yes | `option_chain` | Planned | TSETMC option market watch |
-| News | Yes | Codal prepared + supervisor msgs | Done | `Ticker::news` / `NewsBuilder` → `paft::NewsArticle` |
-| Holders | Yes | `major_holders` | Planned | TSETMC shareholders |
+| `Ticker::history` | Yes | `Ticker.history(**kwargs)` | Done | TSETMC daily + index + SCI monthly; intraday |
+| `HistoryBuilder` | Yes | Internal `history.history()` | Done | `range` / `between` / `between_jalali` / `currency` / `calendar` |
+| `Ticker::quote` | Yes | via `info` / closing price | Done | TSETMC closing info |
+| `Ticker::info` / `fast_info` | Yes | `Ticker.info` | Done | Equity / ETF / index / SCI shapes |
+| `Ticker::actions` | Yes | `dividends` / `splits` / `actions` | Done | Dedicated API + history |
+| `DownloadBuilder` | Yes | `download()` / `Tickers` | Done | Concurrent multi-symbol |
+| `SearchBuilder` | Yes | `Search` | Done | TSETMC instrument search |
+| Fundamentals builders | Yes (Yahoo) | Codal statements | Done | Income / BS / CF / monthly |
+| Options | Yes | `option_chain` | Done | `options()` → Unix timestamps; `option_chain(Option<i64>)`; `option_chain_on(&str)` accepts Jalali |
+| News | Yes | Codal prepared + supervisor msgs | Done | `Ticker::news` / `NewsBuilder` → `NewsArticle.published_at` (see [data-sources news dates](data-sources.md#news-dates)) |
+| Holders | Yes | `major_holders` | Done | TSETMC shareholders |
+| Order book / client types | N/A | `orderbook` / `client_types` | Done | TSETMC extras |
 | ESG / analysis / screener / stream | Yes | N/A | N/A | No Iranian provider analogue |
 
 ## Providers
 
 | Provider | History | Quote / info | Search / resolve | Order book | Fundamentals | Status |
 |----------|---------|--------------|------------------|------------|--------------|--------|
-| TSETMC | Daily OHLCV + adjust/share-change; intraday from trades | Closing info, identity, ETF NAV | Symbol, InsCode, index name | Best limits | Via Codal prepared links | History Done; rest Planned |
-| Codal | N/A | N/A | Letter search | N/A | Income / balance / cashflow / monthly | Planned |
-| TGJU | Daily FX / gold / coin (IRR) | Last bar → info | Alias / slug resolve | N/A | N/A | Planned |
-| SCI (amar.org.ir) | Monthly CPI | Inflation fields | `CPI` / `CPI_URBAN` / `CPI_RURAL` | N/A | N/A | Planned |
-| Nobitex | UDF OHLCV | Ticker + order book | `BASE-IRT` / `BASE-USDT` | REST + Rial→Toman | N/A | Planned |
-| Wallex | UDF OHLCV | Ticker | Same pair grammar | via exchange API | N/A | Planned |
+| TSETMC | Daily OHLCV + adjust; index; intraday from trades | Closing info, identity, ETF NAV | Symbol, InsCode, index name | Best limits | Via Codal | Done |
+| Codal | N/A | N/A | Letter search | N/A | Income / balance / cashflow / monthly | Done |
+| SCI (amar.org.ir) | Monthly CPI | Inflation fields | `CPI` / `CPI_URBAN` / `CPI_RURAL` | N/A | N/A | Done |
+| TGJU | — | — | — | — | — | Deferred |
+| Nobitex / Wallex | — | — | — | — | — | Deferred |
 
 ## Financial behavior
 
 | Behavior | Python | Rust target | Status |
 |----------|--------|-------------|--------|
-| TSETMC reverse cumulative adjust factors | Yes | Same ratios / landing rules | Done (daily) |
-| Dividend vs split (±3 day share-change match) | Yes | Same | Done (daily) |
+| TSETMC reverse cumulative adjust factors | Yes | Same ratios / landing rules | Done |
+| Dividend vs split (±3 day share-change match) | Yes | Same | Done |
 | ETF skips share-change bonus inference | Yes | Same | Done |
 | Drop zero-volume & zero-count calendar rows | Yes | Same | Done |
-| `end` exclusive; period tokens incl. Jalali `ytd` | Yes | Same | Partial (range + between; period aliases next) |
-| Intraday trade rebuild + backend retry | Yes | Same | Planned |
+| `end` exclusive; period tokens incl. Jalali `ytd` | Yes | Same | Done |
+| Intraday trade rebuild + backend retry | Yes | Same | Done |
 | Persian / Arabic normalize + ZWNJ | Yes | Same | Done |
-| IRR vs IRT (Toman) vs USDT | Documented | `paft::Currency` (`IRR`, Other `IRT`, `USDT`) | Partial |
-| Jalali inputs / `JDate` column | Yes | Planned helper + optional field | Planned |
-| Asia/Tehran intraday timestamps | Yes | Planned | Planned |
+| IRR vs IRT (Toman) display switching | Documented | Client + builder prefs | Done |
+| Jalali inputs / calendar pref | Yes | Helpers + client/builder prefs | Done |
+| News publish timestamps | Raw strings / `dEven` | `NewsArticle.published_at` (`DateTime<Utc>`) | Done | Codal Gregorian preferred; supervisor `dEven`+`hEven`; wall time tagged Utc (no IRST offset yet) |
+| Asia/Tehran intraday timestamps | Yes | `HistoryMeta` | Done |
 | Missing data never fabricated | Yes | Explicit `Option` / typed errors | Done |
 | Unsupported capability → typed error | N/A (Python raises) | `YfError::Unsupported` | Done |
 
@@ -61,7 +64,7 @@ Status legend: **Done** · **Partial** · **Planned** · **N/A** (Yahoo-only con
 
 | Area | Python | Rust | Status |
 |------|--------|------|--------|
-| Offline HTTP fixtures | `tests/fixtures/` + `responses` | Reuse fixtures + `httpmock` | Partial (TSETMC history) |
+| Offline HTTP fixtures | `tests/fixtures/` + `responses` | Reuse fixtures + `httpmock` | Done |
 | Live network gated | `@pytest.mark.live` | `YF_LIVE=1` / ignored | Planned |
-| Golden parity vs Python | Implicit via fixtures | Explicit golden comparison | Planned |
-| Quality gates (`fmt` / `clippy -D` / `test` / `doc`) | ruff / pytest | Same as AGENTS.md | Done for current slice |
+| Golden parity vs Python | Implicit via fixtures | `scripts/python_golden.py` → `tests/fixtures/golden/`; compared by `golden_*`, `intraday_tsetmc`, `sci_cpi` tests | Done |
+| Quality gates (`fmt` / `clippy -D` / `test` / `doc`) | ruff / pytest | Same as AGENTS.md | Done |

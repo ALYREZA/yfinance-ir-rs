@@ -3,7 +3,7 @@
 use unicode_normalization::UnicodeNormalization;
 
 use crate::core::{YfClient, YfError};
-use crate::providers::tsetmc;
+use crate::providers::{sci, tsetmc};
 
 /// Upstream data provider selected by resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,13 +241,78 @@ async fn match_symbol(client: &YfClient, key: &str) -> Result<Option<ResolvedIns
     ))
 }
 
+fn sci_instrument(alias: &str) -> Option<ResolvedInstrument> {
+    let alias = alias.trim().to_ascii_uppercase();
+    let prefix = sci::dataset_prefix(&alias)?;
+    Some(ResolvedInstrument {
+        ins_code: alias.clone(),
+        symbol: alias,
+        name: prefix.to_owned(),
+        isin: None,
+        flow: 0,
+        kind: InstrumentKind::Macro,
+        source: DataSource::Sci,
+        alt_ins_codes: Vec::new(),
+        market: String::new(),
+    })
+}
+
+fn ins_code_string(value: Option<&serde_json::Value>) -> Option<String> {
+    match value? {
+        serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Match a TSETMC index by its `lVal30` name (`GetIndexB1LastAll`, flows 1 then 2).
+async fn match_index(client: &YfClient, key: &str) -> Result<Option<ResolvedInstrument>, YfError> {
+    for flow in [1_u8, 2] {
+        let rows = match tsetmc::indices_all(client, flow).await {
+            Ok(rows) => rows,
+            Err(
+                YfError::MissingData(_)
+                | YfError::NotFound(_)
+                | YfError::ServerError { .. }
+                | YfError::Status { .. },
+            ) => continue,
+            Err(err) => return Err(err),
+        };
+        for row in rows {
+            let name = normalize(row.l_val30.as_deref().unwrap_or(""));
+            if name != key {
+                continue;
+            }
+            let Some(ins_code) = ins_code_string(row.ins_code.as_ref()) else {
+                continue;
+            };
+            return Ok(Some(ResolvedInstrument {
+                ins_code,
+                symbol: key.to_owned(),
+                name,
+                isin: None,
+                flow: i32::from(flow),
+                kind: InstrumentKind::Index,
+                source: DataSource::Tsetmc,
+                alt_ins_codes: Vec::new(),
+                market: String::new(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
 /// Resolve a user query to a [`ResolvedInstrument`].
 ///
-/// Resolution order matches the Python package (cache omitted in this slice):
-/// crypto → SCI → TGJU → `InsCode` → ISIN (cache-only) → TSETMC symbol → index.
+/// Resolution order matches the Python package (its sqlite cache is not ported):
+/// crypto → SCI → TGJU → `InsCode` → ISIN → TSETMC symbol → TSETMC index name.
+///
+/// Crypto pairs and TGJU aliases are recognized so callers get a typed
+/// [`YfError::Unsupported`] instead of a misleading TSETMC miss.
 ///
 /// # Errors
-/// Returns [`YfError::NotFound`] when no provider recognizes the query, or
+/// Returns [`YfError::NotFound`] when no provider recognizes the query,
+/// [`YfError::Unsupported`] for providers this crate does not implement, or
 /// transport/data errors from upstream.
 pub async fn resolve(client: &YfClient, query: &str) -> Result<ResolvedInstrument, YfError> {
     let raw = query.trim();
@@ -255,24 +320,23 @@ pub async fn resolve(client: &YfClient, query: &str) -> Result<ResolvedInstrumen
         return Err(YfError::NotFound(query.to_owned()));
     }
     let key = normalize(raw);
-    let upper = raw.to_ascii_uppercase();
 
     if is_crypto_pair(raw) {
-        return Err(YfError::Unsupported(
-            "crypto resolution is not implemented in this crate slice".into(),
-        ));
+        return Err(YfError::Unsupported(format!(
+            "{raw}: crypto pairs (Nobitex / Wallex) are not supported by this crate; \
+             it covers TSETMC, Codal and SCI only"
+        )));
     }
 
-    if matches!(upper.as_str(), "CPI" | "CPI_URBAN" | "CPI_RURAL") {
-        return Err(YfError::Unsupported(
-            "SCI resolution is not implemented in this crate slice".into(),
-        ));
+    if let Some(instrument) = sci_instrument(raw) {
+        return Ok(instrument);
     }
 
     if !is_ins_code(raw) && is_tgju_query(raw) {
-        return Err(YfError::Unsupported(
-            "TGJU resolution is not implemented in this crate slice".into(),
-        ));
+        return Err(YfError::Unsupported(format!(
+            "{raw}: TGJU FX / gold / coin series are not supported by this crate; \
+             it covers TSETMC, Codal and SCI only"
+        )));
     }
 
     if is_ins_code(raw) {
@@ -281,12 +345,16 @@ pub async fn resolve(client: &YfClient, query: &str) -> Result<ResolvedInstrumen
 
     if is_isin(raw) {
         return Err(YfError::NotFound(format!(
-            "{raw} (TSETMC search does not accept ISINs; resolve the Persian symbol once \
-             so the ISIN can be cached, then look it up by ISIN)"
+            "{raw} (TSETMC search does not accept ISINs; resolve the Persian symbol \
+             or the numeric InsCode instead)"
         )));
     }
 
     if let Some(instrument) = match_symbol(client, &key).await? {
+        return Ok(instrument);
+    }
+
+    if let Some(instrument) = match_index(client, &key).await? {
         return Ok(instrument);
     }
 
@@ -307,5 +375,15 @@ mod tests {
         assert!(is_ins_code("46348559193224090"));
         assert!(is_crypto_pair("BTC-IRT"));
         assert!(is_isin("IRO1FOLD0009"));
+    }
+
+    #[test]
+    fn sci_aliases_resolve_offline() {
+        let cpi = sci_instrument("cpi_urban").unwrap();
+        assert_eq!(cpi.symbol, "CPI_URBAN");
+        assert_eq!(cpi.name, "ts_urban");
+        assert_eq!(cpi.kind, InstrumentKind::Macro);
+        assert_eq!(cpi.source, DataSource::Sci);
+        assert!(sci_instrument("PPI").is_none());
     }
 }

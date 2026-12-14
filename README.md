@@ -5,8 +5,9 @@ Async-first Rust client for Iranian financial markets.
 Ports the behavior of [`yfinance-ir`](https://github.com/Fazel94/yfinance-ir/) while matching the
 public API shape of [`yfinance-rs`](https://github.com/gramistella/yfinance-rs).
 
-> Status: early `0.2.0`. Covers TSETMC daily history (resolve → adjust → candles)
-> and `Ticker::news` (Codal + supervisor messages). See
+> Status: pre-1.0. Covers TSETMC (daily / intraday / index history, quotes, info,
+> order book, client types, holders, options, news), Codal financial statements and
+> SCI CPI. TGJU and crypto are not supported. See
 > [`docs/compatibility.md`](docs/compatibility.md).
 
 ## Quick start
@@ -28,10 +29,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## News dates
+
+`Ticker::news()` returns `paft::NewsArticle` values. Each article’s
+`published_at` is a `DateTime<Utc>` built as follows:
+
+| Kind | Source fields | Result |
+|------|---------------|--------|
+| Codal filing | `publishDateTime_Gregorian`, else `publishDateTime_DEven` | Gregorian wall time (or midnight on `dEven`) |
+| Supervisor message | `dEven` + `hEven` (`HHMMSS`) | Session date and clock |
+
+Those upstream values are Tehran civil times without an offset; the crate stores
+the same Y-M-D H:M:S under the `Utc` timezone label (no IRST→UTC shift yet).
+`CalendarPref` does not affect news. Details:
+[docs/data-sources.md § News dates](docs/data-sources.md#news-dates).
+
 ## Documentation
 
 - [Compatibility matrix](docs/compatibility.md)
-- [Data sources](docs/data-sources.md)
+- [Data sources](docs/data-sources.md) (including [news dates](docs/data-sources.md#news-dates))
 - [Architecture](docs/architecture.md)
 - [Agent / contributor spec](AGENTS.md)
 - [Contributing](CONTRIBUTING.md)

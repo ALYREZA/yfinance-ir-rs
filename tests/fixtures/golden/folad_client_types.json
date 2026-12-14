@@ -1,0 +1,43 @@
+{
+ "index": [
+  "2026-09-20T00:00:00"
+ ],
+ "columns": {
+  "individual_buy_count": [
+   10211
+  ],
+  "institutional_buy_count": [
+   60
+  ],
+  "individual_sell_count": [
+   7476
+  ],
+  "institutional_sell_count": [
+   46
+  ],
+  "individual_buy_volume": [
+   2516651101.0
+  ],
+  "institutional_buy_volume": [
+   3046645347.0
+  ],
+  "individual_sell_volume": [
+   4606638495.0
+  ],
+  "institutional_sell_volume": [
+   956657953.0
+  ],
+  "individual_buy_value": [
+   null
+  ],
+  "institutional_buy_value": [
+   null
+  ],
+  "individual_sell_value": [
+   null
+  ],
+  "institutional_sell_value": [
+   null
+  ]
+ }
+}
