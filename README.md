@@ -2,7 +2,7 @@
 
 Async-first Rust client for Iranian financial markets.
 
-Ports the behavior of [`yfinance-ir`](https://github.com/) while matching the
+Ports the behavior of [`yfinance-ir`](https://github.com/Fazel94/yfinance-ir/) while matching the
 public API shape of [`yfinance-rs`](https://github.com/gramistella/yfinance-rs).
 
 > Status: early `0.1.0`. The first vertical slice covers TSETMC daily history
