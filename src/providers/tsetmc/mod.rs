@@ -2,7 +2,7 @@
 //!
 //! Paths and envelope keys match `yfinance_ir.sources.tsetmc`.
 
-pub(crate) mod wire;
+pub mod wire;
 
 use crate::core::{YfClient, YfError, tsetmc_get_json};
 use wire::{

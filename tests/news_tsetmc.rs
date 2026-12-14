@@ -52,10 +52,7 @@ async fn ticker_news_folad_from_fixtures() {
         .find(|a| a.uuid == "1590895")
         .expect("codal tracingNo uuid");
     assert!(first_codal.title.contains("گزارش فعالیت ماهانه"));
-    assert_eq!(
-        first_codal.publisher.as_deref(),
-        Some("فولاد مبارکه اصفهان")
-    );
+    assert_eq!(first_codal.publisher.as_deref(), Some("فولاد مبارکه اصفهان"));
 
     let supervisor = articles
         .iter()

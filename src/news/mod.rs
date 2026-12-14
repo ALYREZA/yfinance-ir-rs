@@ -98,7 +98,7 @@ fn map_codal_letter(letter: &PreparedDataRow) -> Option<NewsArticle> {
         .and_then(parse_gregorian_local)
         .or_else(|| letter.publish_date_time_d_even.and_then(deven_to_utc))?;
 
-    let uuid = tracing_no_string(&letter.tracing_no)
+    let uuid = tracing_no_string(letter.tracing_no.as_ref())
         .or_else(|| letter.id.map(|id| id.to_string()))
         .unwrap_or_else(|| format!("codal-{published_at}-{title}"));
 
@@ -118,19 +118,13 @@ fn map_codal_letter(letter: &PreparedDataRow) -> Option<NewsArticle> {
 }
 
 fn map_supervisor_message(message: &MsgRow) -> Option<NewsArticle> {
-    let title = message
-        .tse_title
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_owned();
+    let title = message.tse_title.as_deref().unwrap_or("").trim().to_owned();
     let d_even = message.d_even?;
     let published_at = deven_to_utc_with_time(d_even, message.h_even.unwrap_or(0))?;
 
     let uuid = message
         .tse_msg_idn
-        .map(|id| id.to_string())
-        .unwrap_or_else(|| format!("msg-{d_even}-{title}"));
+        .map_or_else(|| format!("msg-{d_even}-{title}"), |id| id.to_string());
 
     Some(NewsArticle {
         uuid,
@@ -142,7 +136,7 @@ fn map_supervisor_message(message: &MsgRow) -> Option<NewsArticle> {
     })
 }
 
-fn tracing_no_string(value: &Option<serde_json::Value>) -> Option<String> {
+fn tracing_no_string(value: Option<&serde_json::Value>) -> Option<String> {
     match value {
         Some(serde_json::Value::String(s)) => {
             let trimmed = s.trim();
@@ -172,14 +166,14 @@ fn deven_to_utc(d_even: i64) -> Option<DateTime<Utc>> {
 }
 
 fn deven_to_utc_with_time(d_even: i64, h_even: i64) -> Option<DateTime<Utc>> {
-    let year = (d_even / 10_000) as i32;
-    let month = ((d_even / 100) % 100) as u32;
-    let day = (d_even % 100) as u32;
+    let year = i32::try_from(d_even / 10_000).ok()?;
+    let month = u32::try_from((d_even / 100) % 100).ok()?;
+    let day = u32::try_from(d_even % 100).ok()?;
     let date = NaiveDate::from_ymd_opt(year, month, day)?;
 
-    let hour = (h_even / 10_000) as u32;
-    let minute = ((h_even / 100) % 100) as u32;
-    let second = (h_even % 100) as u32;
+    let hour = u32::try_from(h_even / 10_000).ok()?;
+    let minute = u32::try_from((h_even / 100) % 100).ok()?;
+    let second = u32::try_from(h_even % 100).ok()?;
     let time = NaiveTime::from_hms_opt(hour.min(23), minute.min(59), second.min(59))
         .unwrap_or_else(|| NaiveTime::from_hms_opt(0, 0, 0).expect("midnight"));
 
