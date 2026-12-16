@@ -213,8 +213,9 @@ impl HistoryBuilder {
         &self,
         instrument: &ResolvedInstrument,
     ) -> Result<HistoryResponse, YfError> {
+        let now = Utc::now();
         let display = self.display_currency()?;
-        let window = self.window(Utc::now())?;
+        let window = self.window(now)?;
         let intraday = intraday::bucket_seconds(self.interval);
 
         match (instrument.source, instrument.kind) {
@@ -240,8 +241,16 @@ impl HistoryBuilder {
                 if self.interval == Interval::D1 || resample::is_higher_timeframe(self.interval) {
                     fetch_tsetmc_daily(&self.client, instrument, self, window, display).await
                 } else if let Some(bucket) = intraday {
-                    fetch_tsetmc_intraday(&self.client, instrument, self, window, display, bucket)
-                        .await
+                    fetch_tsetmc_intraday(
+                        &self.client,
+                        instrument,
+                        self,
+                        window,
+                        display,
+                        bucket,
+                        now,
+                    )
+                    .await
                 } else {
                     Err(unsupported_interval(self.interval, "TSETMC"))
                 }
@@ -355,12 +364,6 @@ impl Window {
     fn contains_ts(&self, ts: DateTime<Utc>) -> bool {
         self.instants.is_none_or(|(s, e)| ts >= s && ts < e)
     }
-}
-
-pub(crate) fn tehran_today() -> NaiveDate {
-    Utc::now()
-        .with_timezone(&chrono_tz::Asia::Tehran)
-        .date_naive()
 }
 
 fn unsupported_interval(interval: Interval, provider: &str) -> YfError {
@@ -624,8 +627,12 @@ async fn fetch_tsetmc_intraday(
     window: Window,
     display: DisplayCurrency,
     bucket: u32,
+    now: DateTime<Utc>,
 ) -> Result<HistoryResponse, YfError> {
-    let (first, last) = intraday::window(window.start, window.end, tehran_today())?;
+    // Same request clock that built `window`. A second `Utc::now()` could cross
+    // Tehran midnight and push an open-ended range past the 92-day cap.
+    let today = now.with_timezone(&chrono_tz::Asia::Tehran).date_naive();
+    let (first, last) = intraday::window(window.start, window.end, today)?;
     let (raw, sessions) = intraday::bars(client, instrument, first, last, bucket).await?;
     if raw.is_empty() {
         return Ok(empty_response());
@@ -895,11 +902,162 @@ mod tests {
             Interval::Y5,
             Interval::Y10,
         ] {
-            let routed = interval == Interval::D1
-                || intraday::bucket_seconds(interval).is_some()
-                || resample::is_higher_timeframe(interval);
-            assert!(routed, "{interval} is not enabled");
+            let intraday_width = intraday::bucket_seconds(interval).map(i64::from);
+            let daily = interval == Interval::D1;
+            let higher = resample::is_higher_timeframe(interval);
+            let enabled = [intraday_width.is_some(), daily, higher]
+                .into_iter()
+                .filter(|flag| *flag)
+                .count();
+            assert_eq!(enabled, 1, "{interval} must route to exactly one feed");
+            assert_eq!(intraday_width, interval.seconds(), "{interval}");
         }
+    }
+
+    #[test]
+    fn every_range_variant_opens_a_window() {
+        let now = tehran_noon(NaiveDate::from_ymd_opt(2024, 6, 1).unwrap());
+        for range in [
+            Range::I1m,
+            Range::I2m,
+            Range::I5m,
+            Range::I10m,
+            Range::I15m,
+            Range::I30m,
+            Range::I1h,
+            Range::I4h,
+            Range::I6h,
+            Range::I8h,
+            Range::I12h,
+            Range::D1,
+            Range::D5,
+            Range::M1,
+            Range::M3,
+            Range::M6,
+            Range::Y1,
+            Range::Y2,
+            Range::Y5,
+            Range::Y10,
+            Range::Ytd,
+            Range::Max,
+        ] {
+            let window = builder()
+                .range(range)
+                .window(now)
+                .unwrap_or_else(|err| panic!("{range} is not requestable: {err}"));
+            if subday_seconds(range).is_some() {
+                assert!(window.instants.is_some(), "{range}");
+            } else {
+                assert!(window.instants.is_none(), "{range}");
+            }
+        }
+    }
+
+    #[test]
+    fn rollup_adjusts_each_session_and_keeps_the_raw_last_close() {
+        use adjust::{AdjustEvent, CorporateActions};
+        use paft::market::Action;
+        use rust_decimal::Decimal;
+
+        let saturday = NaiveDate::from_ymd_opt(2024, 9, 28).unwrap();
+        let sunday = NaiveDate::from_ymd_opt(2024, 9, 29).unwrap();
+        let session = |day: NaiveDate, open, high, low, close, volume| RawBar {
+            day,
+            ts: midnight_utc(day),
+            open,
+            high,
+            low,
+            close,
+            close_unadj: close,
+            volume,
+        };
+        let bars = vec![
+            session(saturday, 100.0, 110.0, 90.0, 100.0, 10.0),
+            session(sunday, 40.0, 50.0, 30.0, 40.0, 5.0),
+        ];
+        let corporate = CorporateActions {
+            ratios: vec![AdjustEvent {
+                ex_date: sunday,
+                factor: 0.5,
+            }],
+            dividends: vec![(saturday, 1.0), (sunday, 2.0)],
+            splits: vec![(saturday, 2.0), (sunday, 1.5)],
+        };
+        let days = [saturday, sunday];
+        let divs = on_next_bar(&days, &corporate.dividends);
+        let splits = on_next_bar(&days, &corporate.splits);
+        let window = Window {
+            start: None,
+            end: None,
+            instants: None,
+        };
+        let price = |amount: &paft::money::PriceAmount| *amount.as_decimal();
+
+        let adjusted = assemble_higher(
+            &bars,
+            &corporate,
+            &divs,
+            &splits,
+            &builder().interval(Interval::W1),
+            window,
+            DisplayCurrency::Irr,
+        )
+        .unwrap();
+        assert_eq!(adjusted.candles.len(), 1);
+        let candle = &adjusted.candles[0];
+        assert_eq!(candle.ts, midnight_utc(saturday));
+        assert_eq!(price(&candle.ohlc.open), Decimal::from(50));
+        assert_eq!(price(&candle.ohlc.high), Decimal::from(55));
+        assert_eq!(price(&candle.ohlc.low), Decimal::from(30));
+        assert_eq!(price(&candle.ohlc.close), Decimal::from(40));
+        assert_eq!(
+            candle
+                .close_unadj
+                .as_ref()
+                .map(|amount| *amount.as_decimal()),
+            Some(Decimal::from(40))
+        );
+        assert_eq!(
+            candle.volume.as_ref().map(|qty| *qty.as_decimal()),
+            Some(Decimal::from(15))
+        );
+        match adjusted.actions.as_slice() {
+            [
+                Action::Dividend { date, amount },
+                Action::Split {
+                    date: split_date,
+                    numerator,
+                    denominator,
+                },
+            ] => {
+                assert_eq!(*date, saturday);
+                assert_eq!(amount.amount(), Decimal::from(3));
+                assert_eq!(*split_date, saturday);
+                assert_eq!((numerator.get(), denominator.get()), (3, 1));
+            }
+            other => panic!("expected summed dividend and compounded split, got {other:?}"),
+        }
+
+        let raw = assemble_higher(
+            &bars,
+            &corporate,
+            &divs,
+            &splits,
+            &builder().interval(Interval::W1).auto_adjust(false),
+            window,
+            DisplayCurrency::Irr,
+        )
+        .unwrap();
+        let raw_candle = &raw.candles[0];
+        assert_eq!(price(&raw_candle.ohlc.open), Decimal::from(100));
+        assert_eq!(price(&raw_candle.ohlc.close), Decimal::from(40));
+        assert_eq!(
+            raw_candle
+                .close_unadj
+                .as_ref()
+                .map(|amount| *amount.as_decimal()),
+            Some(Decimal::from(40))
+        );
     }
 
     #[test]

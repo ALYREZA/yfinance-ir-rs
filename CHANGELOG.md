@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- Every current `paft` interval for TSETMC equities, ETFs, bonds, and options. Sub-daily bars (`1s` through `12h`) are rebuilt from the trade feed. `5d`, `1wk`, `1mo`, `3mo`, `6mo`, `1y`, `2y`, `5y`, and `10y` are rolled up from daily bars.
+- Sub-day lookbacks (`1m` through `12h`) as an instant window ending at the request clock. Day-and-longer ranges stay calendar windows in Tehran.
+- Index history for the same rolled-up candles. Intraday index requests return `YfError::Unsupported`.
+
+### Changed
+
+- Weekly buckets start on Saturday. Month, quarter, half-year, and year buckets use Gregorian boundaries. A `5d` bar is five consecutive trading sessions from the start of the series.
+- Corporate-action adjustment is applied per daily session before a roll-up. Split ratios inside a bucket are compounded, dividends are summed, and `close_unadj` stays the raw last close.
+- An open-ended intraday range uses the same UTC request clock as its window.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added

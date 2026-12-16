@@ -390,6 +390,29 @@ mod tests {
     }
 
     #[test]
+    fn wider_buckets_still_floor_from_midnight() {
+        let rows = vec![trade(1, 90_000, 1.0, 10.0, 0)];
+        for (interval, hour) in [
+            (Interval::I3m, 9),
+            (Interval::I6m, 9),
+            (Interval::I10m, 9),
+            (Interval::I2h, 8),
+            (Interval::I3h, 9),
+            (Interval::I6h, 6),
+            (Interval::I8h, 8),
+            (Interval::I12h, 0),
+        ] {
+            let bucket = bucket_seconds(interval).unwrap();
+            let bars = day_bars(day(), &rows, bucket);
+            assert_eq!(
+                bars[0].start,
+                day().and_hms_opt(hour, 0, 0).unwrap(),
+                "{interval}"
+            );
+        }
+    }
+
+    #[test]
     fn window_requires_start_and_caps_span() {
         let today = day();
         assert!(matches!(

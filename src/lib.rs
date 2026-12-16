@@ -7,7 +7,7 @@
 //!
 //! ## Coverage
 //!
-//! - **TSETMC**: daily, rolled-up (`1wk` through `10y`) and intraday (1s–12h, rebuilt from trades) history with client-side
+//! - **TSETMC**: daily, rolled-up (`5d` through `10y`) and intraday (1s–12h, rebuilt from trades) history with client-side
 //!   corporate-action adjustment, index history, quotes / info / fast info, order book,
 //!   client types, major holders, options, symbol search, news.
 //! - **Codal**: income statement, balance sheet, cash flow (annual and interim) and
