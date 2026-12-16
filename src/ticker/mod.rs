@@ -9,8 +9,8 @@ use paft::money::Currency;
 use crate::core::prefs::DisplayCurrency;
 use crate::core::{YfClient, YfError, parse_date, resolve_display_currency};
 use crate::fundamentals::{self, Statement, StatementTable};
+use crate::history::HistoryBuilder;
 use crate::history::adjust::{actions_by_ex_date, corporate_events};
-use crate::history::{HistoryBuilder, tehran_today};
 use crate::market::{self, ClientTypeDay, ClientTypes, MajorHolder, OptionChain, OrderBook};
 use crate::news::NewsBuilder;
 use crate::quote::{self, FastInfo, Info, Quote};
@@ -138,7 +138,7 @@ impl Ticker {
         let window = self
             .history_builder()
             .range(range.unwrap_or(Range::Max))
-            .window(tehran_today())?;
+            .window(chrono::Utc::now())?;
         let corporate = corporate_events(&self.client, &instrument).await?;
         let actions = actions_by_ex_date(&corporate, self.display())?;
         Ok(actions

@@ -91,6 +91,11 @@ impl HistoryBuilder {
 
     /// Select a relative lookback range (clears absolute bounds).
     ///
+    /// Day-and-longer values are `1d`, `5d`, `1mo`, `3mo`, `6mo`, `1y`, `2y`,
+    /// `5y`, `10y`, `ytd` and `max`. Sub-day values are `1m`, `2m`, `5m`, `10m`,
+    /// `15m`, `30m`, `1h`, `4h`, `6h`, `8h` and `12h`; those keep candles whose
+    /// timestamp falls in that many seconds before the request.
+    ///
     /// [`Range::Ytd`] starts on 1 January ([`CalendarPref::Gregorian`]) or on
     /// 1 Farvardin ([`CalendarPref::Jalali`]).
     #[must_use]
@@ -212,7 +217,7 @@ impl HistoryBuilder {
         instrument: &ResolvedInstrument,
     ) -> Result<HistoryResponse, YfError> {
         let display = self.display_currency()?;
-        let window = self.window(tehran_today())?;
+        let window = self.window(Utc::now())?;
         let intraday = intraday::bucket_seconds(self.interval);
 
         match (instrument.source, instrument.kind) {
@@ -265,7 +270,11 @@ impl HistoryBuilder {
     }
 
     /// `[start, end)` dates of the request (`None` = unbounded).
-    pub(crate) fn window(&self, today: NaiveDate) -> Result<Window, YfError> {
+    ///
+    /// `now` is the request clock. Day ranges use its Tehran calendar date.
+    /// Sub-day ranges also set [`Window::instants`] to `[now - span, now)`.
+    pub(crate) fn window(&self, now: DateTime<Utc>) -> Result<Window, YfError> {
+        let today = now.with_timezone(&chrono_tz::Asia::Tehran).date_naive();
         if let Some((s, e)) = self.jalali_window {
             let start = jalali_to_gregorian(s.0, s.1, s.2)?;
             let end = jalali_to_gregorian(e.0, e.1, e.2)?;
@@ -296,12 +305,40 @@ impl HistoryBuilder {
                 instants: Some((start, end)),
             });
         }
-        let token = range_token(self.range.unwrap_or(Range::Max))?;
+        let range = self.range.unwrap_or(Range::Max);
+        if let Some(seconds) = subday_seconds(range) {
+            let start = now - chrono::Duration::seconds(seconds);
+            let start_day = start.with_timezone(&chrono_tz::Asia::Tehran).date_naive();
+            return Ok(Window {
+                start: Some(start_day),
+                end: today.succ_opt(),
+                instants: Some((start, now)),
+            });
+        }
+        let token = range_token(range)?;
         Ok(Window {
             start: period_start(token, today, self.calendar_pref())?,
             end: None,
             instants: None,
         })
+    }
+}
+
+/// Seconds covered by a sub-day [`Range`]. Longer ranges return `None`.
+const fn subday_seconds(range: Range) -> Option<i64> {
+    match range {
+        Range::I1m => Some(60),
+        Range::I2m => Some(120),
+        Range::I5m => Some(300),
+        Range::I10m => Some(600),
+        Range::I15m => Some(900),
+        Range::I30m => Some(1_800),
+        Range::I1h => Some(3_600),
+        Range::I4h => Some(14_400),
+        Range::I6h => Some(21_600),
+        Range::I8h => Some(28_800),
+        Range::I12h => Some(43_200),
+        _ => None,
     }
 }
 
@@ -754,15 +791,23 @@ mod tests {
         HistoryBuilder::new(&YfClient::default(), "فولاد")
     }
 
+    fn tehran_noon(day: NaiveDate) -> DateTime<Utc> {
+        chrono_tz::Asia::Tehran
+            .from_local_datetime(&day.and_hms_opt(12, 0, 0).unwrap())
+            .single()
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
     #[test]
     fn ytd_follows_calendar_pref() {
-        let today = NaiveDate::from_ymd_opt(2024, 6, 1).unwrap();
-        let greg = builder().range(Range::Ytd).window(today).unwrap();
+        let now = tehran_noon(NaiveDate::from_ymd_opt(2024, 6, 1).unwrap());
+        let greg = builder().range(Range::Ytd).window(now).unwrap();
         assert_eq!(greg.start, NaiveDate::from_ymd_opt(2024, 1, 1));
         let jal = builder()
             .range(Range::Ytd)
             .calendar(CalendarPref::Jalali)
-            .window(today)
+            .window(now)
             .unwrap();
         assert_eq!(jal.start, NaiveDate::from_ymd_opt(2024, 3, 20));
         assert_eq!(jal.end, None);
@@ -770,24 +815,94 @@ mod tests {
 
     #[test]
     fn jalali_window_converts_and_validates() {
+        let now = Utc::now();
         let w = builder()
             .between_jalali(1403, 1, 1, 1403, 7, 1)
-            .window(tehran_today())
+            .window(now)
             .unwrap();
         assert_eq!(w.start, NaiveDate::from_ymd_opt(2024, 3, 20));
         assert_eq!(w.end, NaiveDate::from_ymd_opt(2024, 9, 22));
         assert!(
             builder()
                 .between_jalali(1403, 7, 1, 1403, 1, 1)
-                .window(tehran_today())
+                .window(now)
                 .is_err()
         );
     }
 
     #[test]
     fn max_range_is_unbounded() {
-        let w = builder().range(Range::Max).window(tehran_today()).unwrap();
-        assert_eq!((w.start, w.end), (None, None));
+        let w = builder().range(Range::Max).window(Utc::now()).unwrap();
+        assert_eq!((w.start, w.end, w.instants), (None, None, None));
+    }
+
+    #[test]
+    fn subday_ranges_keep_an_instant_window() {
+        let now = tehran_noon(NaiveDate::from_ymd_opt(2024, 6, 1).unwrap());
+        for (range, seconds) in [
+            (Range::I1m, 60),
+            (Range::I2m, 120),
+            (Range::I5m, 300),
+            (Range::I10m, 600),
+            (Range::I15m, 900),
+            (Range::I30m, 1_800),
+            (Range::I1h, 3_600),
+            (Range::I4h, 14_400),
+            (Range::I6h, 21_600),
+            (Range::I8h, 28_800),
+            (Range::I12h, 43_200),
+        ] {
+            let window = builder().range(range).window(now).unwrap();
+            let start = now - chrono::Duration::seconds(seconds);
+            assert_eq!(window.instants, Some((start, now)), "{range}");
+            assert!(window.start.is_some(), "{range}");
+        }
+    }
+
+    #[test]
+    fn every_interval_variant_is_routed() {
+        for interval in [
+            Interval::I1s,
+            Interval::I2s,
+            Interval::I3s,
+            Interval::I5s,
+            Interval::I6s,
+            Interval::I10s,
+            Interval::I15s,
+            Interval::I30s,
+            Interval::I90s,
+            Interval::I1m,
+            Interval::I2m,
+            Interval::I3m,
+            Interval::I5m,
+            Interval::I6m,
+            Interval::I10m,
+            Interval::I15m,
+            Interval::I30m,
+            Interval::I90m,
+            Interval::I1h,
+            Interval::I2h,
+            Interval::I3h,
+            Interval::I4h,
+            Interval::I6h,
+            Interval::I8h,
+            Interval::I12h,
+            Interval::D1,
+            Interval::D5,
+            Interval::W1,
+            Interval::M1,
+            Interval::M3,
+            Interval::M6,
+            Interval::Y1,
+            Interval::Y2,
+            Interval::Y5,
+            Interval::Y10,
+        ] {
+            let routed = interval == Interval::D1
+                || intraday::bucket_seconds(interval).is_some()
+                || resample::is_higher_timeframe(interval);
+            assert!(routed, "{interval} is not enabled");
+        }
     }
 
     #[test]
