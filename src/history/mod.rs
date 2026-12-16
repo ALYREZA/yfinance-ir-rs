@@ -156,9 +156,6 @@ impl HistoryBuilder {
     ///
     /// Indices support `1d` and the same rolled-up candles. They have no intraday
     /// bars. SCI CPI supports `1d` and `1mo`, both of which return the monthly series.
-    ///
-    /// Seconds, ticks and range bars that are not an [`Interval`] variant (`45s`,
-    /// `20m`, `45m`, `1T`, `1R`) cannot be requested.
     #[must_use]
     pub const fn interval(mut self, interval: Interval) -> Self {
         self.interval = interval;
@@ -387,7 +384,7 @@ fn range_token(range: Range) -> Result<&'static str, YfError> {
         Range::Max => "max",
         other => {
             return Err(YfError::Unsupported(format!(
-                "range {other:?} is not supported (use 1d..10y, ytd or max)"
+                "range {other:?} is not supported"
             )));
         }
     })
