@@ -31,15 +31,36 @@ const RETRY_DELAY: Duration = Duration::from_millis(500);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 /// Bucket width in seconds for supported intraday intervals.
+///
+/// Boundaries are multiples of this width from Tehran midnight, so a 4-hour
+/// candle that trades at 09:00 is labeled 08:00.
 pub const fn bucket_seconds(interval: Interval) -> Option<u32> {
     match interval {
+        Interval::I1s => Some(1),
+        Interval::I2s => Some(2),
+        Interval::I3s => Some(3),
+        Interval::I5s => Some(5),
+        Interval::I6s => Some(6),
+        Interval::I10s => Some(10),
+        Interval::I15s => Some(15),
+        Interval::I30s => Some(30),
+        Interval::I90s => Some(90),
         Interval::I1m => Some(60),
         Interval::I2m => Some(120),
+        Interval::I3m => Some(180),
         Interval::I5m => Some(300),
+        Interval::I6m => Some(360),
+        Interval::I10m => Some(600),
         Interval::I15m => Some(900),
-        Interval::I30m => Some(1800),
-        Interval::I1h => Some(3600),
-        Interval::I90m => Some(5400),
+        Interval::I30m => Some(1_800),
+        Interval::I90m => Some(5_400),
+        Interval::I1h => Some(3_600),
+        Interval::I2h => Some(7_200),
+        Interval::I3h => Some(10_800),
+        Interval::I4h => Some(14_400),
+        Interval::I6h => Some(21_600),
+        Interval::I8h => Some(28_800),
+        Interval::I12h => Some(43_200),
         _ => None,
     }
 }
@@ -347,6 +368,25 @@ mod tests {
         assert_eq!(bars[0].start, day().and_hms_opt(9, 0, 0).unwrap());
         assert_eq!(bars[0].count, 2);
         assert_eq!(bars[1].start, day().and_hms_opt(10, 30, 0).unwrap());
+    }
+
+    #[test]
+    fn second_and_four_hour_buckets_follow_the_clock() {
+        assert_eq!(bucket_seconds(Interval::I1s), Some(1));
+        assert_eq!(bucket_seconds(Interval::I4h), Some(14_400));
+        assert_eq!(bucket_seconds(Interval::D1), None);
+        let rows = vec![
+            trade(1, 90_000, 1.0, 10.0, 0),
+            trade(2, 90_001, 1.0, 11.0, 0),
+            trade(3, 123_000, 1.0, 12.0, 0),
+        ];
+        let seconds = day_bars(day(), &rows[..2], 1);
+        assert_eq!(seconds.len(), 2);
+        assert_eq!(seconds[0].start, day().and_hms_opt(9, 0, 0).unwrap());
+        assert_eq!(seconds[1].start, day().and_hms_opt(9, 0, 1).unwrap());
+        let hours = day_bars(day(), &rows, 14_400);
+        assert_eq!(hours[0].start, day().and_hms_opt(8, 0, 0).unwrap());
+        assert_eq!(hours[1].start, day().and_hms_opt(12, 0, 0).unwrap());
     }
 
     #[test]

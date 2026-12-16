@@ -1,12 +1,15 @@
 //! Historical OHLCV builders for Iranian instruments.
 //!
 //! Daily bars come from each source's daily feed (TSETMC equities / funds / bonds /
-//! options, TSETMC indices, SCI CPI); TSETMC intraday bars are rebuilt from the trade
+//! options, TSETMC indices, SCI CPI). Longer candles (`5d`, `1wk`, `1mo`, `3mo`,
+//! `6mo`, `1y`, `2y`, `5y`, `10y`) are rolled up from those daily bars. TSETMC
+//! intraday bars, from one second through twelve hours, are rebuilt from the trade
 //! feed. Prices are reverse-adjusted client-side for corporate actions, matching
 //! `yfinance_ir.history`.
 
 pub(crate) mod adjust;
 pub(crate) mod intraday;
+pub(crate) mod resample;
 
 use std::collections::BTreeMap;
 
@@ -134,11 +137,23 @@ impl HistoryBuilder {
         self
     }
 
-    /// Bar interval.
+    /// Bar interval (the chart's candle size). The lookback window is [`Self::range`].
     ///
-    /// TSETMC instruments support [`Interval::D1`] and intraday `1m`, `2m`, `5m`, `15m`,
-    /// `30m`, `1h` (= `60m`) and `90m` (at most 92 days per call). Indices support
-    /// `1d` only; SCI CPI supports `1d` and `1mo` (both monthly).
+    /// TSETMC stocks, ETFs, bonds and options:
+    ///
+    /// * Intraday, at most 92 days per call, clock-aligned to Tehran midnight:
+    ///   `1s` `2s` `3s` `5s` `6s` `10s` `15s` `30s` `90s`, `1m` `2m` `3m` `5m` `6m`
+    ///   `10m` `15m` `30m` `90m`, `1h` `2h` `3h` `4h` `6h` `8h` `12h`.
+    /// * `1d`, plus candles rolled up from the daily series: `5d`, `1wk`
+    ///   (Saturday–Friday, the Tehran trading week), `1mo`, `3mo`, `6mo`, `1y`
+    ///   (`12M` on a chart), `2y`, `5y` and `10y`. Month and longer buckets use
+    ///   Gregorian boundaries.
+    ///
+    /// Indices support `1d` and the same rolled-up candles. They have no intraday
+    /// bars. SCI CPI supports `1d` and `1mo`, both of which return the monthly series.
+    ///
+    /// Seconds, ticks and range bars that are not an [`Interval`] variant (`45s`,
+    /// `20m`, `45m`, `1T`, `1R`) cannot be requested.
     #[must_use]
     pub const fn interval(mut self, interval: Interval) -> Self {
         self.interval = interval;
@@ -202,13 +217,16 @@ impl HistoryBuilder {
 
         match (instrument.source, instrument.kind) {
             (DataSource::Tsetmc, InstrumentKind::Index) => {
-                if self.interval != Interval::D1 {
+                if intraday.is_some() {
                     return Err(YfError::Unsupported(format!(
                         "interval {:?} is not supported for an index: TSETMC publishes no index trades",
                         self.interval
                     )));
                 }
-                fetch_index_daily(&self.client, instrument, window).await
+                if self.interval != Interval::D1 && !resample::is_higher_timeframe(self.interval) {
+                    return Err(unsupported_interval(self.interval, "TSETMC index"));
+                }
+                fetch_index_daily(&self.client, instrument, self.interval, window).await
             }
             (
                 DataSource::Tsetmc,
@@ -217,7 +235,7 @@ impl HistoryBuilder {
                 | InstrumentKind::Bond
                 | InstrumentKind::Option,
             ) => {
-                if self.interval == Interval::D1 {
+                if self.interval == Interval::D1 || resample::is_higher_timeframe(self.interval) {
                     fetch_tsetmc_daily(&self.client, instrument, self, window, display).await
                 } else if let Some(bucket) = intraday {
                     fetch_tsetmc_intraday(&self.client, instrument, self, window, display, bucket)
@@ -372,6 +390,7 @@ const fn adjusted_basis(adjusted: bool) -> OhlcPriceBasis {
 }
 
 /// One raw bar (Rial prices) before adjustment and display scaling.
+#[derive(Clone, Copy)]
 struct RawBar {
     day: NaiveDate,
     ts: DateTime<Utc>,
@@ -379,6 +398,9 @@ struct RawBar {
     high: f64,
     low: f64,
     close: f64,
+    /// Close before corporate-action scaling. Equals `close` until a roll-up
+    /// adjusts sessions individually.
+    close_unadj: f64,
     volume: f64,
 }
 
@@ -418,7 +440,7 @@ fn assemble(
             ts: bar.ts,
             currency: currency.clone(),
             ohlc: Ohlc::new(open, high, low, close),
-            close_unadj: price_amount_from_rial(bar.close, display),
+            close_unadj: price_amount_from_rial(bar.close_unadj, display),
             volume: quantity_from_f64(bar.volume),
             provider: (),
         });
@@ -490,6 +512,7 @@ async fn fetch_tsetmc_daily(
             high,
             low,
             close,
+            close_unadj: close,
             volume,
         });
     }
@@ -498,7 +521,66 @@ async fn fetch_tsetmc_daily(
     let days: Vec<NaiveDate> = bars.iter().map(|b| b.day).collect();
     let divs = on_next_bar(&days, &corporate.dividends);
     let splits = on_next_bar(&days, &corporate.splits);
+    if resample::is_higher_timeframe(req.interval) {
+        return assemble_higher(&bars, &corporate, &divs, &splits, req, window, display);
+    }
     assemble(&bars, &corporate, &divs, &splits, req, window, display)
+}
+
+/// Scale each session, roll the sessions up, then tag the buckets.
+fn assemble_higher(
+    bars: &[RawBar],
+    corporate: &CorporateActions,
+    divs: &[f64],
+    splits: &[f64],
+    req: &HistoryBuilder,
+    window: Window,
+    display: DisplayCurrency,
+) -> Result<HistoryResponse, YfError> {
+    let days: Vec<NaiveDate> = bars.iter().map(|b| b.day).collect();
+    let factors = adjust_factors(&days, &corporate.ratios);
+    let scaled: Vec<RawBar> = bars
+        .iter()
+        .enumerate()
+        .map(|(i, bar)| {
+            let scale = if req.auto_adjust { factors[i] } else { 1.0 };
+            RawBar {
+                open: bar.open * scale,
+                high: bar.high * scale,
+                low: bar.low * scale,
+                close: bar.close * scale,
+                ..*bar
+            }
+        })
+        .collect();
+    let mut kept_bars = Vec::new();
+    let mut kept_divs = Vec::new();
+    let mut kept_splits = Vec::new();
+    for bucket in resample::aggregate(&scaled, divs, splits, req.interval) {
+        if !resample::overlaps(&window, &bucket) {
+            continue;
+        }
+        kept_divs.push(bucket.dividend);
+        kept_splits.push(bucket.split);
+        kept_bars.push(bucket.to_bar());
+    }
+    let mut flat = req.clone();
+    flat.auto_adjust = false;
+    let mut response = assemble(
+        &kept_bars,
+        corporate,
+        &kept_divs,
+        &kept_splits,
+        &flat,
+        Window {
+            start: None,
+            end: None,
+            instants: None,
+        },
+        display,
+    )?;
+    response.price_basis = adjusted_basis(req.auto_adjust && !corporate.ratios.is_empty());
+    Ok(response)
 }
 
 async fn fetch_tsetmc_intraday(
@@ -528,6 +610,7 @@ async fn fetch_tsetmc_intraday(
             high: bar.high,
             low: bar.low,
             close: bar.close,
+            close_unadj: bar.close,
             volume: bar.volume,
         });
     }
@@ -542,6 +625,7 @@ async fn fetch_tsetmc_intraday(
 async fn fetch_index_daily(
     client: &YfClient,
     instrument: &ResolvedInstrument,
+    interval: Interval,
     window: Window,
 ) -> Result<HistoryResponse, YfError> {
     let rows = tsetmc::index_history(client, &instrument.ins_code).await?;
@@ -551,29 +635,72 @@ async fn fetch_index_daily(
             by_date.insert(d, row);
         }
     }
-    let currency = no_currency()?;
-    let mut candles = Vec::new();
+    let mut sessions = Vec::new();
     for (d_even, row) in by_date {
-        let day = deven_to_date(d_even)?;
-        let ts = midnight_utc(day);
-        if !window.contains_day(day) || !window.contains_ts(ts) {
-            continue;
-        }
         let (Some(close), Some(high), Some(low)) = (
-            row.x_niv_inu_cl_mres_ibs.and_then(price_amount_from_f64),
-            row.x_niv_inu_ph_mres_ibs.and_then(price_amount_from_f64),
-            row.x_niv_inu_pb_mres_ibs.and_then(price_amount_from_f64),
+            row.x_niv_inu_cl_mres_ibs,
+            row.x_niv_inu_ph_mres_ibs,
+            row.x_niv_inu_pb_mres_ibs,
         ) else {
             continue;
         };
-        candles.push(Candle {
-            ts,
-            currency: currency.clone(),
-            ohlc: Ohlc::new(close.clone(), high, low, close),
-            close_unadj: None,
-            volume: None,
-            provider: (),
+        let day = deven_to_date(d_even)?;
+        sessions.push(RawBar {
+            day,
+            ts: midnight_utc(day),
+            open: close,
+            high,
+            low,
+            close,
+            close_unadj: close,
+            volume: 0.0,
         });
+    }
+    let currency = no_currency()?;
+    let mut candles = Vec::new();
+    if resample::is_higher_timeframe(interval) {
+        for bucket in resample::aggregate(&sessions, &[], &[], interval) {
+            if !resample::overlaps(&window, &bucket) {
+                continue;
+            }
+            let (Some(open), Some(high), Some(low), Some(close)) = (
+                price_amount_from_f64(bucket.open),
+                price_amount_from_f64(bucket.high),
+                price_amount_from_f64(bucket.low),
+                price_amount_from_f64(bucket.close),
+            ) else {
+                continue;
+            };
+            candles.push(Candle {
+                ts: midnight_utc(bucket.start),
+                currency: currency.clone(),
+                ohlc: Ohlc::new(open, high, low, close),
+                close_unadj: None,
+                volume: None,
+                provider: (),
+            });
+        }
+    } else {
+        for bar in sessions {
+            if !window.contains_day(bar.day) || !window.contains_ts(bar.ts) {
+                continue;
+            }
+            let (Some(close), Some(high), Some(low)) = (
+                price_amount_from_f64(bar.close),
+                price_amount_from_f64(bar.high),
+                price_amount_from_f64(bar.low),
+            ) else {
+                continue;
+            };
+            candles.push(Candle {
+                ts: bar.ts,
+                currency: currency.clone(),
+                ohlc: Ohlc::new(close.clone(), high, low, close),
+                close_unadj: None,
+                volume: None,
+                provider: (),
+            });
+        }
     }
     Ok(HistoryResponse {
         candles,

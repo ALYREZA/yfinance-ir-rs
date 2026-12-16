@@ -117,11 +117,12 @@ async fn intraday_rejects_spans_longer_than_three_months() {
         .expect_err("6mo of intraday is over the limit");
     assert!(matches!(err, YfError::InvalidParams(_)), "{err:?}");
 
-    let err = HistoryBuilder::new(&client, FOLAD_SYMBOL)
-        .range(Range::D1)
+    let candles = HistoryBuilder::new(&client, FOLAD_SYMBOL)
+        .range(Range::Max)
         .interval(Interval::W1)
+        .auto_adjust(false)
         .fetch()
         .await
-        .expect_err("weekly bars are not supported");
-    assert!(matches!(err, YfError::Unsupported(_)), "{err:?}");
+        .expect("weekly bars roll up the daily series");
+    assert_eq!(candles.len(), 1);
 }
