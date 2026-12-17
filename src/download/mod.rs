@@ -11,7 +11,10 @@ use paft::market::responses::history::HistoryResponse;
 use paft::money::Currency;
 
 use crate::core::prefs::CalendarPref;
-use crate::core::{YfClient, YfError};
+use crate::core::{
+    CallOptions, DiagnosticsRecorder, ProjectionIssue, YfClient, YfError, YfResponse, YfWarning,
+    with_call_options,
+};
 use crate::history::{HistoryBuilder, JalaliYmd};
 
 /// Maximum number of per-symbol history requests a [`DownloadBuilder`] runs at once.
@@ -116,10 +119,12 @@ pub struct DownloadBuilder {
     jalali: Option<(JalaliYmd, JalaliYmd)>,
     interval: Interval,
     auto_adjust: bool,
+    back_adjust: bool,
     include_actions: bool,
     currency: Option<Currency>,
     calendar: Option<CalendarPref>,
     concurrency: DownloadConcurrency,
+    options: CallOptions,
 }
 
 impl DownloadBuilder {
@@ -134,12 +139,16 @@ impl DownloadBuilder {
             jalali: None,
             interval: Interval::D1,
             auto_adjust: true,
+            back_adjust: false,
             include_actions: true,
             currency: None,
             calendar: None,
             concurrency: DownloadConcurrency::DEFAULT,
+            options: CallOptions::default(),
         }
     }
+
+    crate::core::impl_call_option_setters!();
 
     /// Replace the symbol list.
     #[must_use]
@@ -208,6 +217,19 @@ impl DownloadBuilder {
     #[must_use]
     pub const fn auto_adjust(mut self, yes: bool) -> Self {
         self.auto_adjust = yes;
+        if yes {
+            self.back_adjust = false;
+        }
+        self
+    }
+
+    /// Back-adjust prices (adjusted OHL, raw Close). See [`HistoryBuilder::back_adjust`].
+    #[must_use]
+    pub const fn back_adjust(mut self, yes: bool) -> Self {
+        self.back_adjust = yes;
+        if yes {
+            self.auto_adjust = true;
+        }
         self
     }
 
@@ -254,7 +276,9 @@ impl DownloadBuilder {
         let mut hb = HistoryBuilder::new(&self.client, symbol)
             .interval(self.interval)
             .auto_adjust(self.auto_adjust)
-            .actions(self.include_actions);
+            .back_adjust(self.back_adjust)
+            .actions(self.include_actions)
+            .with_options(self.options.clone());
         if let Some(((sy, sm, sd), (ey, em, ed))) = self.jalali {
             hb = hb.between_jalali(sy, sm, sd, ey, em, ed);
         } else if let Some((start, end)) = self.period {
@@ -274,30 +298,59 @@ impl DownloadBuilder {
     /// Fetch every symbol; per-symbol failures are collected, not raised.
     ///
     /// # Errors
-    /// Returns [`YfError::InvalidParams`] when no symbols were given.
+    /// Returns [`YfError::InvalidParams`] when no symbols were given, or
+    /// [`YfError::DataQuality`] in strict mode when a symbol fails.
     pub async fn run(&self) -> Result<DownloadResponse, YfError> {
-        let symbols = self.unique_symbols();
-        if symbols.is_empty() {
-            return Err(YfError::InvalidParams("no symbols specified".into()));
-        }
-        let mut results: Vec<(usize, String, Result<HistoryResponse, YfError>)> =
-            stream::iter(symbols.into_iter().enumerate())
-                .map(|(index, symbol)| {
-                    let hb = self.history_for(&symbol);
-                    async move { (index, symbol, hb.fetch_full().await) }
-                })
-                .buffer_unordered(self.concurrency.get())
-                .collect()
-                .await;
-        results.sort_unstable_by_key(|(index, _, _)| *index);
+        Ok(self.run_with_diagnostics().await?.into_data())
+    }
 
-        let mut response = DownloadResponse::default();
-        for (_, symbol, result) in results {
-            match result {
-                Ok(history) => response.entries.push(DownloadEntry { symbol, history }),
-                Err(error) => response.failures.push(DownloadFailure { symbol, error }),
+    /// Like [`Self::run`], but returns suppressed per-symbol failures as diagnostics.
+    ///
+    /// # Errors
+    /// Returns [`YfError::InvalidParams`] when no symbols were given, or
+    /// [`YfError::DataQuality`] in strict mode when a symbol fails.
+    pub async fn run_with_diagnostics(&self) -> Result<YfResponse<DownloadResponse>, YfError> {
+        with_call_options(self.options.clone(), || async {
+            let symbols = self.unique_symbols();
+            if symbols.is_empty() {
+                return Err(YfError::InvalidParams("no symbols specified".into()));
             }
-        }
-        Ok(response)
+            let mut results: Vec<(usize, String, Result<HistoryResponse, YfError>)> =
+                stream::iter(symbols.into_iter().enumerate())
+                    .map(|(index, symbol)| {
+                        let hb = self.history_for(&symbol);
+                        async move { (index, symbol, hb.fetch_full().await) }
+                    })
+                    .buffer_unordered(self.concurrency.get())
+                    .collect()
+                    .await;
+            results.sort_unstable_by_key(|(index, _, _)| *index);
+
+            let mut recorder = DiagnosticsRecorder::new(self.options.data_quality());
+            let mut response = DownloadResponse::default();
+            for (_, symbol, result) in results {
+                match result {
+                    Ok(history) => response.entries.push(DownloadEntry { symbol, history }),
+                    Err(error) => {
+                        recorder.record(YfWarning::SuppressedError {
+                            endpoint: "download",
+                            operation: "history",
+                            error: format!("{symbol}: {error}"),
+                        })?;
+                        recorder.record(YfWarning::DroppedItem {
+                            endpoint: "download",
+                            item: "symbol",
+                            key: Some(symbol.clone()),
+                            reason: ProjectionIssue::ProviderError {
+                                message: error.to_string(),
+                            },
+                        })?;
+                        response.failures.push(DownloadFailure { symbol, error });
+                    }
+                }
+            }
+            Ok(recorder.finish(response))
+        })
+        .await
     }
 }

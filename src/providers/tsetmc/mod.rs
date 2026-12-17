@@ -4,7 +4,10 @@
 
 pub mod wire;
 
-use crate::core::{YfClient, YfError, tsetmc_get_json, tsetmc_get_json_fresh, tsetmc_get_text};
+use crate::core::{
+    CacheEndpoint, YfClient, YfError, tsetmc_get_json, tsetmc_get_json_cached,
+    tsetmc_get_json_fresh, tsetmc_get_json_history, tsetmc_get_text,
+};
 use wire::{
     BestLimitRow, ClientTypeHistoryRow, ClientTypeRow, ClosingPriceDailyRow, ClosingPriceInfo,
     EtfRow, IndexB1Row, IndexB2Row, InstrumentIdentity, InstrumentInfo, InstrumentSearchRow,
@@ -15,7 +18,7 @@ use wire::{
 pub async fn search(client: &YfClient, query: &str) -> Result<Vec<InstrumentSearchRow>, YfError> {
     let encoded = urlencoding_lite(query);
     let path = format!("Instrument/GetInstrumentSearch/{encoded}");
-    tsetmc_get_json(client, &path).await
+    tsetmc_get_json_cached(client, &path, CacheEndpoint::Search).await
 }
 
 pub async fn identity(client: &YfClient, ins_code: &str) -> Result<InstrumentIdentity, YfError> {
@@ -36,7 +39,7 @@ pub async fn closing_price_daily_list(
     top: u32,
 ) -> Result<Vec<ClosingPriceDailyRow>, YfError> {
     let path = format!("ClosingPrice/GetClosingPriceDailyList/{ins_code}/{top}");
-    tsetmc_get_json(client, &path).await
+    tsetmc_get_json_history(client, &path).await
 }
 
 pub async fn closing_price_info(
@@ -124,7 +127,7 @@ pub async fn price_adjust_list(
     ins_code: &str,
 ) -> Result<Vec<PriceAdjustRow>, YfError> {
     let path = format!("ClosingPrice/GetPriceAdjustList/{ins_code}");
-    tsetmc_get_json(client, &path).await
+    tsetmc_get_json_history(client, &path).await
 }
 
 pub async fn share_change(
@@ -132,7 +135,7 @@ pub async fn share_change(
     ins_code: &str,
 ) -> Result<Vec<ShareChangeRow>, YfError> {
     let path = format!("Instrument/GetInstrumentShareChange/{ins_code}");
-    tsetmc_get_json(client, &path).await
+    tsetmc_get_json_history(client, &path).await
 }
 
 /// `Shareholder/{ins}/{dEven}`.
@@ -170,7 +173,7 @@ pub async fn indices_all(client: &YfClient, flow: u8) -> Result<Vec<IndexB1Row>,
 /// `Index/GetIndexB2History/{ins}`.
 pub async fn index_history(client: &YfClient, ins_code: &str) -> Result<Vec<IndexB2Row>, YfError> {
     let path = format!("Index/GetIndexB2History/{ins_code}");
-    let payload: Option<Vec<IndexB2Row>> = tsetmc_get_json(client, &path).await?;
+    let payload: Option<Vec<IndexB2Row>> = tsetmc_get_json_history(client, &path).await?;
     Ok(payload.unwrap_or_default())
 }
 

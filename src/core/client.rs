@@ -1,5 +1,7 @@
 //! Shared HTTP client and builder.
 
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,6 +9,9 @@ use reqwest::Client;
 use url::Url;
 
 use crate::core::YfError;
+use crate::core::cache::{
+    CacheEndpoint, CacheStore, DEFAULT_CACHE_MAX_ENTRIES, post_cache_key, url_cache_key,
+};
 use crate::core::prefs::{CalendarPref, CryptoExchange, DisplayCurrency};
 use crate::core::retry::RetryConfig;
 
@@ -43,6 +48,7 @@ struct ClientInner {
     min_interval: Duration,
     display_currency: DisplayCurrency,
     calendar: CalendarPref,
+    cache: Option<Arc<CacheStore>>,
     /// When set, world-venue requests are sent to this origin (offline tests).
     world_upstream: Option<Url>,
     alpaca_key_id: Option<String>,
@@ -65,6 +71,7 @@ impl std::fmt::Debug for YfClient {
             .field("display_currency", &self.inner.display_currency)
             .field("calendar", &self.inner.calendar)
             .field("retry_enabled", &self.inner.retry.enabled)
+            .field("cache_enabled", &self.inner.cache.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -156,6 +163,50 @@ impl YfClient {
         &self.inner.retry
     }
 
+    /// Returns `true` if in-memory response caching is enabled for this client.
+    #[must_use]
+    pub fn cache_enabled(&self) -> bool {
+        self.inner.cache.is_some()
+    }
+
+    /// Clears the in-memory response cache when caching is enabled.
+    pub fn clear_cache(&self) {
+        if let Some(store) = &self.inner.cache {
+            store.clear();
+        }
+    }
+
+    /// Invalidates any cached entries for `url` (GET and POST keys).
+    pub fn invalidate_cache_entry(&self, url: &Url) {
+        if let Some(store) = &self.inner.cache {
+            store.remove_url(url);
+        }
+    }
+
+    pub(crate) fn cache_get_key(&self, key: &str) -> Option<Arc<str>> {
+        self.inner.cache.as_ref()?.get_fresh(key)
+    }
+
+    pub(crate) fn cache_put_key(
+        &self,
+        endpoint: CacheEndpoint,
+        key: String,
+        body: &str,
+        ttl_override: Option<Duration>,
+    ) {
+        if let Some(store) = &self.inner.cache {
+            store.insert(endpoint, key, body, ttl_override);
+        }
+    }
+
+    pub(crate) fn url_cache_key(url: &Url) -> String {
+        url_cache_key(url)
+    }
+
+    pub(crate) fn post_cache_key(url: &Url, body: &str) -> String {
+        post_cache_key(url, body)
+    }
+
     /// Rewrite a world-venue URL onto [`YfClientBuilder::world_upstream`] when one is set.
     pub(crate) fn map_world_url(&self, raw: &str) -> Result<Url, YfError> {
         let mut url = Url::parse(raw)?;
@@ -211,6 +262,9 @@ pub struct YfClientBuilder {
     display_currency: DisplayCurrency,
     calendar: CalendarPref,
     custom_client: Option<Client>,
+    cache_ttl: Option<Duration>,
+    cache_ttls: HashMap<CacheEndpoint, Duration>,
+    cache_max_entries: NonZeroUsize,
     world_upstream: Option<Url>,
     alpaca_key_id: Option<String>,
     alpaca_secret: Option<String>,
@@ -239,6 +293,9 @@ impl Default for YfClientBuilder {
             display_currency: DisplayCurrency::Irr,
             calendar: CalendarPref::Gregorian,
             custom_client: None,
+            cache_ttl: None,
+            cache_ttls: HashMap::new(),
+            cache_max_entries: DEFAULT_CACHE_MAX_ENTRIES,
             world_upstream: None,
             alpaca_key_id: None,
             alpaca_secret: None,
@@ -366,6 +423,30 @@ impl YfClientBuilder {
     #[must_use]
     pub const fn min_interval(mut self, dur: Duration) -> Self {
         self.min_interval = dur;
+        self
+    }
+
+    /// Enable in-memory response caching with a default TTL for all endpoints.
+    ///
+    /// Caching stays disabled until this or [`Self::cache_ttl_for`] is set.
+    #[must_use]
+    pub const fn cache_ttl(mut self, dur: Duration) -> Self {
+        self.cache_ttl = Some(dur);
+        self
+    }
+
+    /// Override the TTL for one [`CacheEndpoint`]. Enables caching even when no
+    /// default TTL is set.
+    #[must_use]
+    pub fn cache_ttl_for(mut self, endpoint: CacheEndpoint, dur: Duration) -> Self {
+        self.cache_ttls.insert(endpoint, dur);
+        self
+    }
+
+    /// Maximum number of cached HTTP bodies (default 1024).
+    #[must_use]
+    pub const fn cache_max_entries(mut self, max_entries: NonZeroUsize) -> Self {
+        self.cache_max_entries = max_entries;
         self
     }
 
@@ -498,6 +579,13 @@ impl YfClientBuilder {
                 min_interval: self.min_interval,
                 display_currency: self.display_currency,
                 calendar: self.calendar,
+                cache: (self.cache_ttl.is_some() || !self.cache_ttls.is_empty()).then(|| {
+                    Arc::new(CacheStore::new(
+                        self.cache_ttl,
+                        self.cache_ttls,
+                        self.cache_max_entries.get(),
+                    ))
+                }),
                 world_upstream: self.world_upstream,
                 alpaca_key_id: self.alpaca_key_id,
                 alpaca_secret: self.alpaca_secret,

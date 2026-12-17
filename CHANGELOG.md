@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- yfinance-rs-shaped DX follow-ons:
+  - In-memory HTTP response cache (`YfClientBuilder::cache_ttl` /
+    `cache_ttl_for` / `cache_max_entries`, `CacheMode`, `CacheEndpoint`)
+  - Per-call `CallOptions` on `Ticker` and builders (`cache_mode`,
+    `retry_policy`, `data_quality`, `strict`)
+  - Lightweight diagnostics (`DataQuality`, `YfResponse`, `YfWarning`) with
+    `*_with_diagnostics` on history, download, quotes, search, news, and ticker
+  - Batch `quotes()` / `QuotesBuilder`
+  - `Ticker::dividends`, `Ticker::splits`, `Ticker::get_history_metadata`
+  - `HistoryBuilder::back_adjust` / `DownloadBuilder::back_adjust` (adjusted
+    OHL, raw Close)
+  - Optional Cargo features `dataframe` and `tracing`
+
 ## [0.5.1] - 2026-12-17
 
 ### Added

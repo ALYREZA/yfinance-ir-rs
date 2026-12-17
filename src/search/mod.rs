@@ -1,6 +1,6 @@
 //! Symbol lookup over TSETMC's instrument search (`yfinance_ir.Search`).
 
-use crate::core::{YfClient, YfError};
+use crate::core::{CallOptions, YfClient, YfError, YfResponse, with_call_options};
 use crate::providers::tsetmc;
 use crate::providers::world;
 use crate::resolve::{DataSource, normalize};
@@ -57,6 +57,7 @@ pub struct SearchBuilder {
     query: String,
     max_results: usize,
     source: Option<DataSource>,
+    options: CallOptions,
 }
 
 impl SearchBuilder {
@@ -68,8 +69,11 @@ impl SearchBuilder {
             query: query.into(),
             max_results: DEFAULT_MAX_RESULTS,
             source: None,
+            options: CallOptions::default(),
         }
     }
+
+    crate::core::impl_call_option_setters!();
 
     /// Maximum number of results.
     #[must_use]
@@ -90,36 +94,50 @@ impl SearchBuilder {
     /// # Errors
     /// Returns [`YfError::InvalidParams`] for an empty query, or transport failures.
     pub async fn fetch(&self) -> Result<SearchResponse, YfError> {
-        let query = self.query.trim();
-        if query.is_empty() {
-            return Err(YfError::InvalidParams("search query is empty".into()));
-        }
-        if let Some(response) =
-            world_search(&self.client, query, self.source, self.max_results).await?
-        {
-            return Ok(response);
-        }
-        let rows = tsetmc::search(&self.client, query).await?;
-        let mut results: Vec<SearchResult> = Vec::new();
-        for row in rows {
-            if results.len() >= self.max_results {
-                break;
+        Ok(self.fetch_with_diagnostics().await?.into_data())
+    }
+
+    /// Run the search with projection diagnostics.
+    ///
+    /// # Errors
+    /// Same as [`Self::fetch`], plus [`YfError::DataQuality`] in strict mode.
+    pub async fn fetch_with_diagnostics(&self) -> Result<YfResponse<SearchResponse>, YfError> {
+        with_call_options(self.options.clone(), || async {
+            let query = self.query.trim();
+            if query.is_empty() {
+                return Err(YfError::InvalidParams("search query is empty".into()));
             }
-            if results.iter().any(|r| r.ins_code == row.ins_code) {
-                continue;
+            if let Some(response) =
+                world_search(&self.client, query, self.source, self.max_results).await?
+            {
+                return Ok(YfResponse::new(response, crate::core::YfDiagnostics::new()));
             }
-            let non_empty = |s: Option<String>| s.filter(|v| !v.trim().is_empty());
-            results.push(SearchResult {
-                symbol: normalize(row.l_val18_afc.as_deref().unwrap_or("")),
-                name: normalize(row.l_val30.as_deref().unwrap_or("")),
-                ins_code: row.ins_code,
-                isin: non_empty(row.c_isin),
-                exchange: non_empty(row.flow_title),
-                market: non_empty(row.cgr_val_cot_title),
-                source: DataSource::Tsetmc,
-            });
-        }
-        Ok(SearchResponse { results })
+            let rows = tsetmc::search(&self.client, query).await?;
+            let mut results: Vec<SearchResult> = Vec::new();
+            for row in rows {
+                if results.len() >= self.max_results {
+                    break;
+                }
+                if results.iter().any(|r| r.ins_code == row.ins_code) {
+                    continue;
+                }
+                let non_empty = |s: Option<String>| s.filter(|v| !v.trim().is_empty());
+                results.push(SearchResult {
+                    symbol: normalize(row.l_val18_afc.as_deref().unwrap_or("")),
+                    name: normalize(row.l_val30.as_deref().unwrap_or("")),
+                    ins_code: row.ins_code,
+                    isin: non_empty(row.c_isin),
+                    exchange: non_empty(row.flow_title),
+                    market: non_empty(row.cgr_val_cot_title),
+                    source: DataSource::Tsetmc,
+                });
+            }
+            Ok(YfResponse::new(
+                SearchResponse { results },
+                crate::core::YfDiagnostics::new(),
+            ))
+        })
+        .await
     }
 }
 

@@ -23,9 +23,9 @@ use paft::money::Currency;
 
 use crate::core::prefs::{CalendarPref, DisplayCurrency};
 use crate::core::{
-    YfClient, YfError, currency_from_code, deven_to_date, jalali_to_gregorian, no_currency,
-    period_start, price_amount_from_f64, price_amount_from_rial, quantity_from_f64,
-    resolve_display_currency,
+    CallOptions, YfClient, YfError, YfResponse, currency_from_code, deven_to_date,
+    jalali_to_gregorian, no_currency, period_start, price_amount_from_f64, price_amount_from_rial,
+    quantity_from_f64, resolve_display_currency, with_call_options,
 };
 use crate::providers::{crypto, sci, tgju, tsetmc};
 use crate::resolve::{DataSource, InstrumentKind, ResolvedInstrument, resolve};
@@ -65,9 +65,11 @@ pub struct HistoryBuilder {
     jalali_window: Option<(JalaliYmd, JalaliYmd)>,
     interval: Interval,
     auto_adjust: bool,
+    back_adjust: bool,
     include_actions: bool,
     currency: Option<Currency>,
     calendar: Option<CalendarPref>,
+    options: CallOptions,
 }
 
 impl HistoryBuilder {
@@ -84,10 +86,19 @@ impl HistoryBuilder {
             jalali_window: None,
             interval: Interval::D1,
             auto_adjust: true,
+            back_adjust: false,
             include_actions: true,
             currency: None,
             calendar: None,
+            options: CallOptions::default(),
         }
+    }
+
+    crate::core::impl_call_option_setters!();
+
+    pub(crate) fn with_options(mut self, options: CallOptions) -> Self {
+        self.options = options;
+        self
     }
 
     /// Select a relative lookback range (clears absolute bounds).
@@ -164,9 +175,26 @@ impl HistoryBuilder {
     }
 
     /// When true, OHLC prices are reverse-adjusted for corporate actions.
+    ///
+    /// Cleared when [`Self::back_adjust`] is enabled.
     #[must_use]
     pub const fn auto_adjust(mut self, yes: bool) -> Self {
         self.auto_adjust = yes;
+        if yes {
+            self.back_adjust = false;
+        }
+        self
+    }
+
+    /// Back-adjust prices: adjusted Open/High/Low, raw Close (from `close_unadj`).
+    ///
+    /// Implies corporate-action adjustment for OHL. Overrides [`Self::auto_adjust`].
+    #[must_use]
+    pub const fn back_adjust(mut self, yes: bool) -> Self {
+        self.back_adjust = yes;
+        if yes {
+            self.auto_adjust = true;
+        }
         self
     }
 
@@ -199,6 +227,14 @@ impl HistoryBuilder {
         Ok(self.fetch_full().await?.candles)
     }
 
+    /// Fetch candles with projection diagnostics.
+    ///
+    /// # Errors
+    /// Same as [`Self::fetch`], plus [`YfError::DataQuality`] in strict mode.
+    pub async fn fetch_with_diagnostics(&self) -> Result<YfResponse<Vec<Candle>>, YfError> {
+        Ok(self.fetch_full_with_diagnostics().await?.map(|r| r.candles))
+    }
+
     /// Fetch candles, actions, and metadata.
     ///
     /// # Errors
@@ -206,8 +242,25 @@ impl HistoryBuilder {
     /// (e.g. intraday index bars), [`YfError::InvalidParams`] for invalid windows, or
     /// resolve / transport / mapping failures.
     pub async fn fetch_full(&self) -> Result<HistoryResponse, YfError> {
-        let instrument = resolve(&self.client, &self.symbol).await?;
-        self.fetch_resolved(&instrument).await
+        Ok(self.fetch_full_with_diagnostics().await?.into_data())
+    }
+
+    /// Fetch candles, actions, and metadata with projection diagnostics.
+    ///
+    /// # Errors
+    /// Same as [`Self::fetch_full`], plus [`YfError::DataQuality`] in strict mode.
+    pub async fn fetch_full_with_diagnostics(
+        &self,
+    ) -> Result<YfResponse<HistoryResponse>, YfError> {
+        with_call_options(self.options.clone(), || async {
+            let instrument = resolve(&self.client, &self.symbol).await?;
+            let mut response = self.fetch_resolved(&instrument).await?;
+            if self.back_adjust {
+                apply_back_adjust(&mut response);
+            }
+            Ok(YfResponse::new(response, crate::core::YfDiagnostics::new()))
+        })
+        .await
     }
 
     pub(crate) async fn fetch_resolved(
@@ -458,6 +511,16 @@ const fn adjusted_basis(adjusted: bool) -> OhlcPriceBasis {
     } else {
         OhlcPriceBasis::raw()
     }
+}
+
+fn apply_back_adjust(response: &mut HistoryResponse) {
+    for candle in &mut response.candles {
+        if let Some(raw_close) = candle.close_unadj.as_ref() {
+            candle.ohlc.close = raw_close.clone();
+        }
+    }
+    let (open, high, low, _) = response.price_basis.fields();
+    response.price_basis = OhlcPriceBasis::per_field(*open, *high, *low, PriceBasis::raw());
 }
 
 /// One raw bar (Rial prices) before adjustment and display scaling.

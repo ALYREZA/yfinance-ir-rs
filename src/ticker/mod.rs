@@ -6,8 +6,14 @@ use paft::market::requests::history::{Interval, Range};
 use paft::market::responses::history::Candle;
 use paft::money::Currency;
 
+use paft::market::responses::history::HistoryMeta;
+use rust_decimal::Decimal;
+
 use crate::core::prefs::DisplayCurrency;
-use crate::core::{YfClient, YfError, parse_date, resolve_display_currency};
+use crate::core::{
+    CallOptions, YfClient, YfError, YfResponse, parse_date, resolve_display_currency,
+    with_call_options,
+};
 use crate::fundamentals::{self, Statement, StatementTable};
 use crate::history::HistoryBuilder;
 use crate::history::adjust::{actions_by_ex_date, corporate_events};
@@ -40,6 +46,7 @@ use crate::resolve::{InstrumentKind, ResolvedInstrument, resolve};
 pub struct Ticker {
     client: YfClient,
     symbol: String,
+    options: CallOptions,
 }
 
 impl Ticker {
@@ -49,8 +56,11 @@ impl Ticker {
         Self {
             client: client.clone(),
             symbol: symbol.into(),
+            options: CallOptions::default(),
         }
     }
+
+    crate::core::impl_call_option_setters!();
 
     /// Symbol string supplied at construction.
     #[must_use]
@@ -63,17 +73,20 @@ impl Ticker {
     /// # Errors
     /// Same as [`crate::resolve()`].
     pub async fn instrument(&self) -> Result<ResolvedInstrument, YfError> {
-        resolve(&self.client, &self.symbol).await
+        with_call_options(self.options.clone(), || async {
+            resolve(&self.client, &self.symbol).await
+        })
+        .await
     }
 
     fn display(&self) -> DisplayCurrency {
         self.client.display_currency()
     }
 
-    /// Start a fluent history builder for this ticker.
+    /// Start a fluent history builder for this ticker (inherits call options).
     #[must_use]
     pub fn history_builder(&self) -> HistoryBuilder {
-        HistoryBuilder::new(&self.client, self.symbol.clone())
+        HistoryBuilder::new(&self.client, self.symbol.clone()).with_options(self.options.clone())
     }
 
     /// Fetch history candles.
@@ -83,12 +96,29 @@ impl Ticker {
     ///
     /// # Errors
     /// Propagates resolve, transport, and mapping failures from [`HistoryBuilder`].
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip(self), err, fields(symbol = %self.symbol)))]
     pub async fn history(
         &self,
         range: Option<Range>,
         interval: Option<Interval>,
         prepost: bool,
     ) -> Result<Vec<Candle>, YfError> {
+        Ok(self
+            .history_with_diagnostics(range, interval, prepost)
+            .await?
+            .into_data())
+    }
+
+    /// Fetch history candles with projection diagnostics.
+    ///
+    /// # Errors
+    /// Same as [`Self::history`], plus [`YfError::DataQuality`] in strict mode.
+    pub async fn history_with_diagnostics(
+        &self,
+        range: Option<Range>,
+        interval: Option<Interval>,
+        prepost: bool,
+    ) -> Result<YfResponse<Vec<Candle>>, YfError> {
         let _ = prepost;
         let mut builder = self.history_builder();
         if let Some(range) = range {
@@ -97,25 +127,66 @@ impl Ticker {
         if let Some(interval) = interval {
             builder = builder.interval(interval);
         }
-        builder.fetch().await
+        builder.fetch_with_diagnostics().await
+    }
+
+    /// History metadata (timezone / UTC offset) for the requested range.
+    ///
+    /// # Errors
+    /// Propagates resolve, transport, and mapping failures from [`HistoryBuilder`].
+    pub async fn get_history_metadata(
+        &self,
+        range: Option<Range>,
+    ) -> Result<Option<HistoryMeta>, YfError> {
+        let mut builder = self.history_builder();
+        if let Some(range) = range {
+            builder = builder.range(range);
+        }
+        Ok(builder.fetch_full().await?.meta)
     }
 
     /// Latest session snapshot.
     ///
     /// # Errors
     /// Returns [`YfError::Unsupported`] for providers without quotes, or transport errors.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip(self), err, fields(symbol = %self.symbol)))]
     pub async fn quote(&self) -> Result<Quote, YfError> {
-        let instrument = self.instrument().await?;
-        quote::fetch_quote(&self.client, &instrument, self.display()).await
+        Ok(self.quote_with_diagnostics().await?.into_data())
+    }
+
+    /// Latest session snapshot with projection diagnostics.
+    ///
+    /// # Errors
+    /// Same as [`Self::quote`], plus [`YfError::DataQuality`] in strict mode.
+    pub async fn quote_with_diagnostics(&self) -> Result<YfResponse<Quote>, YfError> {
+        with_call_options(self.options.clone(), || async {
+            let instrument = resolve(&self.client, &self.symbol).await?;
+            let quote = quote::fetch_quote(&self.client, &instrument, self.display()).await?;
+            Ok(YfResponse::new(quote, crate::core::YfDiagnostics::new()))
+        })
+        .await
     }
 
     /// Instrument info (Python `Ticker.info` keys).
     ///
     /// # Errors
     /// Returns [`YfError::Unsupported`] for providers without info, or transport errors.
+    #[cfg_attr(feature = "tracing", tracing::instrument(skip(self), err, fields(symbol = %self.symbol)))]
     pub async fn info(&self) -> Result<Info, YfError> {
-        let instrument = self.instrument().await?;
-        quote::fetch_info(&self.client, &instrument, self.display()).await
+        Ok(self.info_with_diagnostics().await?.into_data())
+    }
+
+    /// Instrument info with projection diagnostics.
+    ///
+    /// # Errors
+    /// Same as [`Self::info`], plus [`YfError::DataQuality`] in strict mode.
+    pub async fn info_with_diagnostics(&self) -> Result<YfResponse<Info>, YfError> {
+        with_call_options(self.options.clone(), || async {
+            let instrument = resolve(&self.client, &self.symbol).await?;
+            let info = quote::fetch_info(&self.client, &instrument, self.display()).await?;
+            Ok(YfResponse::new(info, crate::core::YfDiagnostics::new()))
+        })
+        .await
     }
 
     /// Lightweight subset of [`Ticker::info`].
@@ -134,20 +205,84 @@ impl Ticker {
     /// # Errors
     /// Propagates resolve and transport failures.
     pub async fn actions(&self, range: Option<Range>) -> Result<Vec<Action>, YfError> {
-        let instrument = self.instrument().await?;
-        let window = self
-            .history_builder()
-            .range(range.unwrap_or(Range::Max))
-            .window(chrono::Utc::now())?;
-        let corporate = corporate_events(&self.client, &instrument).await?;
-        let actions = actions_by_ex_date(&corporate, self.display())?;
-        Ok(actions
+        Ok(self.actions_with_diagnostics(range).await?.into_data())
+    }
+
+    /// Corporate actions with projection diagnostics.
+    ///
+    /// # Errors
+    /// Same as [`Self::actions`], plus [`YfError::DataQuality`] in strict mode.
+    pub async fn actions_with_diagnostics(
+        &self,
+        range: Option<Range>,
+    ) -> Result<YfResponse<Vec<Action>>, YfError> {
+        with_call_options(self.options.clone(), || async {
+            let instrument = resolve(&self.client, &self.symbol).await?;
+            let window = HistoryBuilder::new(&self.client, self.symbol.clone())
+                .with_options(self.options.clone())
+                .range(range.unwrap_or(Range::Max))
+                .window(chrono::Utc::now())?;
+            let corporate = corporate_events(&self.client, &instrument).await?;
+            let actions = actions_by_ex_date(&corporate, self.display())?;
+            let filtered = actions
+                .into_iter()
+                .filter(|a| match a {
+                    Action::Dividend { date, .. }
+                    | Action::Split { date, .. }
+                    | Action::CapitalGain { date, .. } => window.start.is_none_or(|s| *date >= s),
+                    _ => true,
+                })
+                .collect();
+            Ok(YfResponse::new(filtered, crate::core::YfDiagnostics::new()))
+        })
+        .await
+    }
+
+    /// Cash dividends only (filter over [`Self::actions`]).
+    ///
+    /// Each entry is `(ex_date, amount)` in the display currency.
+    ///
+    /// # Errors
+    /// Same as [`Self::actions`].
+    pub async fn dividends(
+        &self,
+        range: Option<Range>,
+    ) -> Result<Vec<(chrono::NaiveDate, Decimal)>, YfError> {
+        Ok(self
+            .actions(range)
+            .await?
             .into_iter()
-            .filter(|a| match a {
-                Action::Dividend { date, .. }
-                | Action::Split { date, .. }
-                | Action::CapitalGain { date, .. } => window.start.is_none_or(|s| *date >= s),
-                _ => true,
+            .filter_map(|action| match action {
+                Action::Dividend { date, amount } => Some((date, amount.amount())),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// Stock splits only (filter over [`Self::actions`]).
+    ///
+    /// Each entry is `(ex_date, new_per_old)` where the ratio is `numerator / denominator`.
+    ///
+    /// # Errors
+    /// Same as [`Self::actions`].
+    pub async fn splits(
+        &self,
+        range: Option<Range>,
+    ) -> Result<Vec<(chrono::NaiveDate, Decimal)>, YfError> {
+        Ok(self
+            .actions(range)
+            .await?
+            .into_iter()
+            .filter_map(|action| match action {
+                Action::Split {
+                    date,
+                    numerator,
+                    denominator,
+                } => {
+                    let ratio = Decimal::from(numerator.get()) / Decimal::from(denominator.get());
+                    Some((date, ratio))
+                }
+                _ => None,
             })
             .collect())
     }
@@ -349,7 +484,7 @@ impl Ticker {
     /// Returns a [`NewsBuilder`] for Codal filings and TSETMC supervisor messages.
     #[must_use]
     pub fn news_builder(&self) -> NewsBuilder {
-        NewsBuilder::new(&self.client, self.symbol.clone())
+        NewsBuilder::new(&self.client, self.symbol.clone()).with_options(self.options.clone())
     }
 
     /// Fetches the latest news articles for the ticker.

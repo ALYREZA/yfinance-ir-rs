@@ -62,6 +62,14 @@ pub fn setup_client(server: &MockServer) -> YfClient {
     builder(server).build().expect("mock client")
 }
 
+/// Same as [`setup_client`] with an in-memory HTTP response cache.
+pub fn setup_client_with_cache(server: &MockServer, ttl: std::time::Duration) -> YfClient {
+    builder(server)
+        .cache_ttl(ttl)
+        .build()
+        .expect("mock client with cache")
+}
+
 /// Same as [`setup_client`] with a display-currency preference.
 pub fn setup_client_with_currency(server: &MockServer, currency: DisplayCurrency) -> YfClient {
     builder(server)

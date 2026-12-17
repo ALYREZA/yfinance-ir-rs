@@ -5,6 +5,9 @@
 //! Ports financial behavior from the Python `yfinance-ir` package while matching
 //! the public API shape of `yfinance-rs` (`YfClient`, `Ticker`, builders, `paft` models).
 //!
+//! Optional Cargo features: `dataframe` (`paft` `DataFrame` traits) and `tracing`
+//! (instrumented public entry points and HTTP retries).
+//!
 //! ## Coverage
 //!
 //! - **TSETMC**: daily, rolled-up (`5d` through `10y`) and intraday (1s–12h, rebuilt from trades) history with client-side
@@ -77,8 +80,9 @@ pub mod search;
 pub mod ticker;
 
 pub use core::{
-    Backoff, CalendarPref, CryptoExchange, DisplayCurrency, RetryConfig, YfClient, YfClientBuilder,
-    YfError,
+    Backoff, CacheEndpoint, CacheMode, CalendarPref, CallOptions, CryptoExchange, DataQuality,
+    DisplayCurrency, ProjectionIssue, RetryConfig, YfClient, YfClientBuilder, YfDiagnostics,
+    YfError, YfResponse, YfWarning,
 };
 pub use download::{
     DownloadBuilder, DownloadConcurrency, DownloadEntry, DownloadFailure, DownloadResponse,
@@ -91,7 +95,7 @@ pub use market::{
     OrderBook, OrderBookLevel,
 };
 pub use news::NewsBuilder;
-pub use quote::{FastInfo, Info, MarketState, Quote};
+pub use quote::{FastInfo, Info, MarketState, Quote, QuotesBuilder, quotes};
 pub use resolve::{
     DataSource, InstrumentKind, ResolvedInstrument, normalize, normalize_with, resolve,
 };
@@ -108,3 +112,12 @@ pub use paft::market::responses::history::{
 };
 pub use paft::money::{Currency, Money, Price, PriceAmount, QuantityAmount};
 pub use paft::{Decimal, NonNegativeDecimal, Ratio};
+
+/// Optional Polars / `paft` `DataFrame` conversion helpers (feature `dataframe`).
+#[cfg(feature = "dataframe")]
+pub mod dataframe {
+    pub use paft::dataframe::*;
+}
+
+#[cfg(feature = "dataframe")]
+pub use dataframe::{Columnar, Decimal128Encode, ToDataFrame, ToDataFrameVec};

@@ -10,14 +10,18 @@ use chrono::{NaiveDate, NaiveTime};
 use paft::money::Currency;
 use rust_decimal::Decimal;
 
+use futures::stream::{self, StreamExt};
+
 use crate::core::prefs::DisplayCurrency;
 use crate::core::{
-    YfClient, YfError, currency_from_code, decimal_from_f64, decimal_from_rial, deven_to_date,
-    u64_from_f64,
+    CallOptions, DiagnosticsRecorder, ProjectionIssue, YfClient, YfError, YfResponse, YfWarning,
+    currency_from_code, decimal_from_f64, decimal_from_rial, deven_to_date, u64_from_f64,
+    with_call_options,
 };
+use crate::download::DownloadConcurrency;
 use crate::providers::tsetmc::wire::{ClosingPriceInfo, IndexB1Row};
 use crate::providers::{crypto, sci, tgju, tsetmc};
-use crate::resolve::{DataSource, InstrumentKind, ResolvedInstrument};
+use crate::resolve::{DataSource, InstrumentKind, ResolvedInstrument, resolve};
 
 /// Trading state derived from TSETMC `instrumentState.cEtaval`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -720,6 +724,141 @@ async fn cpi_info(client: &YfClient, instrument: &ResolvedInstrument) -> Result<
     info.annual_inflation = last.zip(year_ago).and_then(|(l, y)| pct_change(l, y));
     info.last_period = series.observations.last().map(|(d, _)| *d);
     Ok(info)
+}
+
+/// Concurrently fetch quotes for many symbols.
+///
+/// # Errors
+/// Returns [`YfError::InvalidParams`] when no symbols were given, or
+/// [`YfError::DataQuality`] in strict mode when a symbol fails.
+pub async fn quotes<I, S>(client: &YfClient, symbols: I) -> Result<Vec<Quote>, YfError>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<String>,
+{
+    QuotesBuilder::new(client).symbols(symbols).fetch().await
+}
+
+/// Builder for multi-symbol quote fetches.
+#[derive(Debug, Clone)]
+pub struct QuotesBuilder {
+    client: YfClient,
+    symbols: Vec<String>,
+    concurrency: DownloadConcurrency,
+    options: CallOptions,
+}
+
+impl QuotesBuilder {
+    /// Create an empty quotes builder.
+    #[must_use]
+    pub fn new(client: &YfClient) -> Self {
+        Self {
+            client: client.clone(),
+            symbols: Vec::new(),
+            concurrency: DownloadConcurrency::DEFAULT,
+            options: CallOptions::default(),
+        }
+    }
+
+    crate::core::impl_call_option_setters!();
+
+    /// Replace the symbol list.
+    #[must_use]
+    pub fn symbols<I, S>(mut self, syms: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.symbols = syms.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Append one symbol.
+    #[must_use]
+    pub fn add_symbol(mut self, sym: impl Into<String>) -> Self {
+        self.symbols.push(sym.into());
+        self
+    }
+
+    /// Maximum concurrent symbol requests (default 4).
+    #[must_use]
+    pub const fn concurrency(mut self, concurrency: DownloadConcurrency) -> Self {
+        self.concurrency = concurrency;
+        self
+    }
+
+    /// Fetch quotes; failed symbols are omitted in best-effort mode.
+    ///
+    /// # Errors
+    /// Returns [`YfError::InvalidParams`] when no symbols were given, or
+    /// [`YfError::DataQuality`] in strict mode when a symbol fails.
+    pub async fn fetch(&self) -> Result<Vec<Quote>, YfError> {
+        Ok(self.fetch_with_diagnostics().await?.into_data())
+    }
+
+    /// Fetch quotes and return per-symbol failures as diagnostics.
+    ///
+    /// # Errors
+    /// Returns [`YfError::InvalidParams`] when no symbols were given, or
+    /// [`YfError::DataQuality`] in strict mode when a symbol fails.
+    pub async fn fetch_with_diagnostics(&self) -> Result<YfResponse<Vec<Quote>>, YfError> {
+        with_call_options(self.options.clone(), || async {
+            let mut symbols: Vec<String> = Vec::new();
+            for sym in &self.symbols {
+                let trimmed = sym.trim();
+                if !trimmed.is_empty() && !symbols.iter().any(|s| s == trimmed) {
+                    symbols.push(trimmed.to_owned());
+                }
+            }
+            if symbols.is_empty() {
+                return Err(YfError::InvalidParams("no symbols specified".into()));
+            }
+
+            let display = self.client.display_currency();
+            let mut results: Vec<(usize, String, Result<Quote, YfError>)> =
+                stream::iter(symbols.into_iter().enumerate())
+                    .map(|(index, symbol)| {
+                        let client = self.client.clone();
+                        async move {
+                            let result = async {
+                                let instrument = resolve(&client, &symbol).await?;
+                                fetch_quote(&client, &instrument, display).await
+                            }
+                            .await;
+                            (index, symbol, result)
+                        }
+                    })
+                    .buffer_unordered(self.concurrency.get())
+                    .collect()
+                    .await;
+            results.sort_unstable_by_key(|(index, _, _)| *index);
+
+            let mut recorder = DiagnosticsRecorder::new(self.options.data_quality());
+            let mut quotes = Vec::new();
+            for (_, symbol, result) in results {
+                match result {
+                    Ok(quote) => quotes.push(quote),
+                    Err(error) => {
+                        recorder.record(YfWarning::SuppressedError {
+                            endpoint: "quotes",
+                            operation: "quote",
+                            error: format!("{symbol}: {error}"),
+                        })?;
+                        recorder.record(YfWarning::DroppedItem {
+                            endpoint: "quotes",
+                            item: "symbol",
+                            key: Some(symbol),
+                            reason: ProjectionIssue::ProviderError {
+                                message: error.to_string(),
+                            },
+                        })?;
+                    }
+                }
+            }
+            Ok(recorder.finish(quotes))
+        })
+        .await
+    }
 }
 
 #[cfg(test)]

@@ -9,6 +9,8 @@ use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, CONNECTION, HeaderMap, HeaderName
 use serde::de::DeserializeOwned;
 use url::Url;
 
+use crate::core::cache::CacheEndpoint;
+use crate::core::call_options::{CallOptions, current_call_options};
 use crate::core::retry::RetryConfig;
 use crate::core::{YfClient, YfError};
 
@@ -101,13 +103,26 @@ fn map_status(status: u16, url: &Url) -> YfError {
     }
 }
 
+fn resolve_retry<'a>(client: &'a YfClient, options: &'a CallOptions) -> &'a RetryConfig {
+    options.retry_override().unwrap_or_else(|| client.retry())
+}
+
+fn cache_write_enabled(client: &YfClient, options: &CallOptions, endpoint: CacheEndpoint) -> bool {
+    client.cache_enabled() && options.cache_mode().writes(endpoint)
+}
+
+#[cfg_attr(
+    feature = "tracing",
+    tracing::instrument(skip(client, http, headers, options), fields(url = %url), err)
+)]
 async fn send_with_retry_http(
     client: &YfClient,
     http: &reqwest::Client,
     url: &Url,
     headers: HeaderMap,
+    options: &CallOptions,
 ) -> Result<Response, YfError> {
-    let retry: &RetryConfig = client.retry();
+    let retry = resolve_retry(client, options);
     let host = url.host_str().unwrap_or_default();
     let mut attempt = 0u32;
 
@@ -127,6 +142,13 @@ async fn send_with_retry_http(
                     && attempt < retry.max_retries
                     && retry.retry_on_status.contains(&status);
                 if should_retry {
+                    #[cfg(feature = "tracing")]
+                    tracing::event!(
+                        tracing::Level::INFO,
+                        attempt,
+                        status,
+                        "retrying HTTP status"
+                    );
                     let delay = retry.delay_for_attempt(attempt);
                     attempt += 1;
                     tokio::time::sleep(delay).await;
@@ -142,6 +164,14 @@ async fn send_with_retry_http(
                     && ((timed_out && retry.retry_on_timeout)
                         || (connect && retry.retry_on_connect));
                 if should_retry {
+                    #[cfg(feature = "tracing")]
+                    tracing::event!(
+                        tracing::Level::INFO,
+                        attempt,
+                        timed_out,
+                        connect,
+                        "retrying HTTP transport error"
+                    );
                     let delay = retry.delay_for_attempt(attempt);
                     attempt += 1;
                     tokio::time::sleep(delay).await;
@@ -153,21 +183,14 @@ async fn send_with_retry_http(
     }
 }
 
-async fn send_with_retry(
-    client: &YfClient,
-    url: &Url,
-    headers: HeaderMap,
-) -> Result<Response, YfError> {
-    send_with_body(client, url, headers, None).await
-}
-
 async fn send_with_body(
     client: &YfClient,
     url: &Url,
     headers: HeaderMap,
     body: Option<&serde_json::Value>,
+    options: &CallOptions,
 ) -> Result<Response, YfError> {
-    let retry: &RetryConfig = client.retry();
+    let retry = resolve_retry(client, options);
     let host = url.host_str().unwrap_or_default();
     let mut attempt = 0u32;
 
@@ -214,12 +237,55 @@ async fn send_with_body(
     }
 }
 
+async fn read_text_cached(
+    client: &YfClient,
+    url: &Url,
+    headers: HeaderMap,
+    body: Option<&serde_json::Value>,
+    endpoint: CacheEndpoint,
+    use_sci_client: bool,
+) -> Result<String, YfError> {
+    let options = current_call_options();
+    let cache_key = body.map_or_else(
+        || YfClient::url_cache_key(url),
+        |body| YfClient::post_cache_key(url, &body.to_string()),
+    );
+
+    if options.cache_mode().reads(endpoint)
+        && let Some(text) = client.cache_get_key(&cache_key)
+    {
+        return Ok(text.to_string());
+    }
+
+    let text = if use_sci_client {
+        let response =
+            send_with_retry_http(client, client.sci_http(), url, headers, &options).await?;
+        response.text().await?
+    } else {
+        let response = send_with_body(client, url, headers, body, &options).await?;
+        let bytes = response.bytes().await?;
+        std::str::from_utf8(&bytes)
+            .map_err(|err| YfError::InvalidData(format!("non-utf8 body: {err}")))?
+            .to_owned()
+    };
+
+    if looks_blocked(&text) {
+        return Err(YfError::Blocked(url.as_str().to_owned()));
+    }
+
+    if cache_write_enabled(client, &options, endpoint) {
+        client.cache_put_key(endpoint, cache_key, &text, None);
+    }
+
+    Ok(text)
+}
+
 /// GET a TSETMC CDN JSON endpoint and deserialize the unwrapped payload.
 pub async fn tsetmc_get_json<T: DeserializeOwned>(
     client: &YfClient,
     path: &str,
 ) -> Result<T, YfError> {
-    tsetmc_get_json_with(client, path, tsetmc_headers()).await
+    tsetmc_get_json_with(client, path, tsetmc_headers(), CacheEndpoint::Tsetmc).await
 }
 
 /// Like [`tsetmc_get_json`], but asks the server to close the connection afterwards.
@@ -232,23 +298,35 @@ pub async fn tsetmc_get_json_fresh<T: DeserializeOwned>(
 ) -> Result<T, YfError> {
     let mut headers = tsetmc_headers();
     headers.insert(CONNECTION, HeaderValue::from_static("close"));
-    tsetmc_get_json_with(client, path, headers).await
+    tsetmc_get_json_with(client, path, headers, CacheEndpoint::Tsetmc).await
+}
+
+/// TSETMC GET with an explicit cache endpoint class (history / search / …).
+pub async fn tsetmc_get_json_cached<T: DeserializeOwned>(
+    client: &YfClient,
+    path: &str,
+    endpoint: CacheEndpoint,
+) -> Result<T, YfError> {
+    tsetmc_get_json_with(client, path, tsetmc_headers(), endpoint).await
+}
+
+/// History-oriented TSETMC GET (default cache mode prefers Use when caching is on).
+pub async fn tsetmc_get_json_history<T: DeserializeOwned>(
+    client: &YfClient,
+    path: &str,
+) -> Result<T, YfError> {
+    tsetmc_get_json_cached(client, path, CacheEndpoint::History).await
 }
 
 async fn tsetmc_get_json_with<T: DeserializeOwned>(
     client: &YfClient,
     path: &str,
     headers: HeaderMap,
+    endpoint: CacheEndpoint,
 ) -> Result<T, YfError> {
     let url = client.tsetmc_base().join(path.trim_start_matches('/'))?;
-    let response = send_with_retry(client, &url, headers).await?;
-    let bytes = response.bytes().await?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|err| YfError::InvalidData(format!("non-utf8 body: {err}")))?;
-    if looks_blocked(text) {
-        return Err(YfError::Blocked(url.as_str().to_owned()));
-    }
-    let value: serde_json::Value = serde_json::from_str(text)?;
+    let text = read_text_cached(client, &url, headers, None, endpoint, false).await?;
+    let value: serde_json::Value = serde_json::from_str(&text)?;
     unwrap_envelope(value)
 }
 
@@ -266,7 +344,7 @@ pub async fn tsetmc_get_text(client: &YfClient, url_or_path: &str) -> Result<Str
 
 /// GET JSON from an absolute URL (no TSETMC envelope unwrap unless single-key).
 pub async fn get_json<T: DeserializeOwned>(client: &YfClient, url: &Url) -> Result<T, YfError> {
-    read_json(client, url, default_headers(), None).await
+    read_json(client, url, default_headers(), None, CacheEndpoint::Other).await
 }
 
 /// GET JSON with extra headers (API keys). Default `Accept` headers fill any gaps.
@@ -275,7 +353,14 @@ pub async fn get_json_headers<T: DeserializeOwned>(
     url: &Url,
     headers: HeaderMap,
 ) -> Result<T, YfError> {
-    read_json(client, url, merge_headers(headers), None).await
+    read_json(
+        client,
+        url,
+        merge_headers(headers),
+        None,
+        CacheEndpoint::Other,
+    )
+    .await
 }
 
 /// POST a JSON body and decode the JSON response.
@@ -285,7 +370,14 @@ pub async fn post_json<T: DeserializeOwned>(
     body: &serde_json::Value,
     headers: HeaderMap,
 ) -> Result<T, YfError> {
-    read_json(client, url, merge_headers(headers), Some(body)).await
+    read_json(
+        client,
+        url,
+        merge_headers(headers),
+        Some(body),
+        CacheEndpoint::Other,
+    )
+    .await
 }
 
 fn merge_headers(mut headers: HeaderMap) -> HeaderMap {
@@ -302,15 +394,10 @@ async fn read_json<T: DeserializeOwned>(
     url: &Url,
     headers: HeaderMap,
     body: Option<&serde_json::Value>,
+    endpoint: CacheEndpoint,
 ) -> Result<T, YfError> {
-    let response = send_with_body(client, url, headers, body).await?;
-    let bytes = response.bytes().await?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|err| YfError::InvalidData(format!("non-utf8 body: {err}")))?;
-    if looks_blocked(text) {
-        return Err(YfError::Blocked(url.as_str().to_owned()));
-    }
-    serde_json::from_str(text).map_err(Into::into)
+    let text = read_text_cached(client, url, headers, body, endpoint, false).await?;
+    serde_json::from_str(&text).map_err(Into::into)
 }
 
 /// GET raw text from an absolute URL.
@@ -324,17 +411,20 @@ pub async fn get_text_with(
     url: &Url,
     use_sci_client: bool,
 ) -> Result<String, YfError> {
-    let http = if use_sci_client {
-        client.sci_http()
+    let endpoint = if use_sci_client {
+        CacheEndpoint::Sci
     } else {
-        client.http()
+        CacheEndpoint::Other
     };
-    let response = send_with_retry_http(client, http, url, default_headers()).await?;
-    let text = response.text().await?;
-    if looks_blocked(&text) {
-        return Err(YfError::Blocked(url.as_str().to_owned()));
-    }
-    Ok(text)
+    read_text_cached(
+        client,
+        url,
+        default_headers(),
+        None,
+        endpoint,
+        use_sci_client,
+    )
+    .await
 }
 
 /// GET raw bytes (SCI workbook download uses the SCI HTTP client).
@@ -343,12 +433,13 @@ pub async fn get_bytes(
     url: &Url,
     use_sci_client: bool,
 ) -> Result<Vec<u8>, YfError> {
+    let options = current_call_options();
     let http = if use_sci_client {
         client.sci_http()
     } else {
         client.http()
     };
-    let response = send_with_retry_http(client, http, url, default_headers()).await?;
+    let response = send_with_retry_http(client, http, url, default_headers(), &options).await?;
     Ok(response.bytes().await?.to_vec())
 }
 

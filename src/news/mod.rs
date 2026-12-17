@@ -15,7 +15,7 @@
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 use paft::market::news::NewsArticle;
 
-use crate::core::{YfClient, YfError};
+use crate::core::{CallOptions, YfClient, YfError, YfResponse, with_call_options};
 use crate::providers::tsetmc;
 use crate::providers::tsetmc::wire::{MsgRow, PreparedDataRow};
 use crate::resolve::resolve;
@@ -29,6 +29,7 @@ pub struct NewsBuilder {
     client: YfClient,
     symbol: String,
     count: u32,
+    options: CallOptions,
 }
 
 impl NewsBuilder {
@@ -39,7 +40,15 @@ impl NewsBuilder {
             client: client.clone(),
             symbol: symbol.into(),
             count: DEFAULT_CODAL_TOP,
+            options: CallOptions::default(),
         }
+    }
+
+    crate::core::impl_call_option_setters!();
+
+    pub(crate) fn with_options(mut self, options: CallOptions) -> Self {
+        self.options = options;
+        self
     }
 
     /// Sets the maximum number of Codal prepared filings to request.
@@ -64,40 +73,55 @@ impl NewsBuilder {
     /// Returns [`YfError::Unsupported`] for non-TSETMC instruments, or resolve /
     /// transport / mapping failures that are not soft-missing data.
     pub async fn fetch(&self) -> Result<Vec<NewsArticle>, YfError> {
-        let instrument = resolve(&self.client, &self.symbol).await?;
-        if !instrument.is_tsetmc() {
-            return Err(YfError::Unsupported(
-                "news is only available for TSETMC instruments".into(),
-            ));
-        }
+        Ok(self.fetch_with_diagnostics().await?.into_data())
+    }
 
-        let mut out = Vec::new();
+    /// Fetches news articles with projection diagnostics.
+    ///
+    /// # Errors
+    /// Same as [`Self::fetch`], plus [`YfError::DataQuality`] in strict mode.
+    pub async fn fetch_with_diagnostics(&self) -> Result<YfResponse<Vec<NewsArticle>>, YfError> {
+        with_call_options(self.options.clone(), || async {
+            let instrument = resolve(&self.client, &self.symbol).await?;
+            if !instrument.is_tsetmc() {
+                return Err(YfError::Unsupported(
+                    "news is only available for TSETMC instruments".into(),
+                ));
+            }
 
-        match tsetmc::codal_prepared(&self.client, &instrument.ins_code, self.count).await {
-            Ok(letters) => {
-                for letter in letters {
-                    if let Some(article) = map_codal_letter(&letter) {
-                        out.push(article);
+            let mut out = Vec::new();
+
+            match tsetmc::codal_prepared(&self.client, &instrument.ins_code, self.count).await {
+                Ok(letters) => {
+                    for letter in letters {
+                        if let Some(article) = map_codal_letter(&letter) {
+                            out.push(article);
+                        }
                     }
                 }
+                Err(
+                    YfError::MissingData(_) | YfError::NotFound(_) | YfError::ServerError { .. },
+                ) => {}
+                Err(err) => return Err(err),
             }
-            Err(YfError::MissingData(_) | YfError::NotFound(_) | YfError::ServerError { .. }) => {}
-            Err(err) => return Err(err),
-        }
 
-        match tsetmc::messages(&self.client, &instrument.ins_code).await {
-            Ok(messages) => {
-                for message in messages {
-                    if let Some(article) = map_supervisor_message(&message) {
-                        out.push(article);
+            match tsetmc::messages(&self.client, &instrument.ins_code).await {
+                Ok(messages) => {
+                    for message in messages {
+                        if let Some(article) = map_supervisor_message(&message) {
+                            out.push(article);
+                        }
                     }
                 }
+                Err(
+                    YfError::MissingData(_) | YfError::NotFound(_) | YfError::ServerError { .. },
+                ) => {}
+                Err(err) => return Err(err),
             }
-            Err(YfError::MissingData(_) | YfError::NotFound(_) | YfError::ServerError { .. }) => {}
-            Err(err) => return Err(err),
-        }
 
-        Ok(out)
+            Ok(YfResponse::new(out, crate::core::YfDiagnostics::new()))
+        })
+        .await
     }
 }
 

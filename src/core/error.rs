@@ -48,6 +48,8 @@ pub enum YfError {
     Unsupported(String),
     /// Monetary conversion failure from `paft`.
     Money(MoneyError),
+    /// Strict data-quality mode rejected a projection issue.
+    DataQuality(String),
 }
 
 impl fmt::Display for YfError {
@@ -66,6 +68,7 @@ impl fmt::Display for YfError {
             Self::InvalidParams(msg) => write!(f, "invalid params: {msg}"),
             Self::Unsupported(msg) => write!(f, "unsupported: {msg}"),
             Self::Money(err) => write!(f, "money error: {err}"),
+            Self::DataQuality(msg) => write!(f, "data quality: {msg}"),
         }
     }
 }

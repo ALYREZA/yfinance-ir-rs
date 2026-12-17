@@ -86,7 +86,18 @@ Construction conventions match `yfinance-rs`:
 ## Client
 
 `YfClient` owns a shared `reqwest::Client` (via `Arc`), default timeouts, retry
-config, display prefs, and configurable base URLs (TSETMC, Codal, SCI) for tests.
+config, display prefs, optional in-memory HTTP response cache (`moka`, enabled
+via `cache_ttl` / `cache_ttl_for`), and configurable base URLs (TSETMC, Codal,
+SCI, …) for tests.
+
+Per-call overrides live on [`CallOptions`](../src/core/call_options.rs)
+(`cache_mode`, `retry_policy`, `data_quality` / `strict`). Builders and
+`Ticker` carry options; the HTTP layer reads them from a Tokio task-local set
+for the duration of each public fetch.
+
+Lightweight diagnostics (`DataQuality`, `YfResponse`, `YfWarning`) wrap
+partial-failure paths (download, batch quotes) without a full Yahoo-style wire
+projection rewrite.
 
 TSETMC requests always attach Origin/Referer. Other hosts use the shared UA only.
 

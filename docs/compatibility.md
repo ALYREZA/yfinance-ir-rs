@@ -15,15 +15,19 @@ Status legend: **Done** · **Partial** · **Planned** · **Deferred** · **N/A**
 
 | Capability | yfinance-rs | yfinance-ir (Python) | yfinance-ir-rs | Notes |
 |------------|-------------|----------------------|----------------|-------|
-| `YfClient::default` / `builder` | Yes | No dedicated client | Done | + display currency, calendar, crypto exchange; Alpaca / Oanda / CoinMarketCap keys when those sources are used |
+| `YfClient::default` / `builder` | Yes | No dedicated client | Done | + display currency, calendar, crypto exchange; optional `cache_ttl` / `cache_ttl_for`; Alpaca / Oanda / CoinMarketCap keys when those sources are used |
+| `CallOptions` / `CacheMode` | Yes | N/A | Done | On `Ticker` + builders; task-local HTTP retry/cache |
+| `DataQuality` / `YfResponse` | Yes | N/A | Done | Lightweight diagnostics; dual `*_with_diagnostics` |
 | `Ticker::new` | Yes | `Ticker(symbol)` | Done | Takes `&YfClient` |
 | `Ticker::history` | Yes | `Ticker.history(**kwargs)` | Done | TSETMC, SCI, TGJU, local crypto, and world venues at their native intervals |
-| `HistoryBuilder` | Yes | Internal `history.history()` | Done | `range` / `between` / `between_jalali` / `currency` / `calendar` |
+| `HistoryBuilder` | Yes | Internal `history.history()` | Done | `range` / `between` / `between_jalali` / `currency` / `calendar` / `back_adjust` |
 | `Ticker::quote` | Yes | via `info` / closing price | Done | TSETMC, TGJU, crypto, SCI, world venues (crypto-cap charts are history-only) |
+| `quotes` / `QuotesBuilder` | Yes | N/A | Done | Concurrent per-symbol quotes |
 | `Ticker::info` / `fast_info` | Yes | `Ticker.info` | Done | Equity / ETF / index / SCI / TGJU / crypto shapes |
-| `Ticker::actions` | Yes | `dividends` / `splits` / `actions` | Done | Dedicated API + history |
-| `DownloadBuilder` | Yes | `download()` / `Tickers` | Done | Concurrent multi-symbol |
+| `Ticker::actions` | Yes | `dividends` / `splits` / `actions` | Done | + thin `dividends()` / `splits()` / `get_history_metadata()` |
+| `DownloadBuilder` | Yes | `download()` / `Tickers` | Done | Concurrent multi-symbol; `back_adjust`; diagnostics |
 | `SearchBuilder` | Yes | `Search` | Done | TSETMC; `VENUE:` search where the venue publishes a list or search endpoint |
+| Cargo `dataframe` / `tracing` | Yes | N/A | Done | Optional features |
 | Fundamentals builders | Yes (Yahoo) | Codal statements | Done | Income / BS / CF / monthly |
 | Options | Yes | `option_chain` | Done | `options()` → Unix timestamps; `option_chain(Option<i64>)`; `option_chain_on(&str)` accepts Jalali |
 | News | Yes | Codal prepared + supervisor msgs | Done | `Ticker::news` / `NewsBuilder` → `NewsArticle.published_at` (see [data-sources news dates](data-sources.md#news-dates)) |
