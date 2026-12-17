@@ -16,11 +16,11 @@ use crate::news::NewsBuilder;
 use crate::quote::{self, FastInfo, Info, Quote};
 use crate::resolve::{InstrumentKind, ResolvedInstrument, resolve};
 
-/// High-level interface for one Iranian market symbol.
+/// High-level interface for one market symbol.
 ///
-/// The symbol is resolved on each call (TSETMC symbol / `InsCode` / index name, or a
-/// CPI alias). Monetary values use the client's display currency unless a method takes
-/// an explicit override.
+/// Iranian symbols resolve to TSETMC, SCI, TGJU, or a local crypto pair. International
+/// symbols use a `VENUE:SYMBOL` prefix (`BINANCE:BTCUSDT`, `YAHOO:AAPL`,
+/// `CRYPTOCAP:TOTAL`). Iranian display-currency scaling does not apply to those venues.
 ///
 /// ```no_run
 /// use yfinance_ir_rs::{Range, Ticker, YfClient};

@@ -158,7 +158,60 @@ async fn send_with_retry(
     url: &Url,
     headers: HeaderMap,
 ) -> Result<Response, YfError> {
-    send_with_retry_http(client, client.http(), url, headers).await
+    send_with_body(client, url, headers, None).await
+}
+
+async fn send_with_body(
+    client: &YfClient,
+    url: &Url,
+    headers: HeaderMap,
+    body: Option<&serde_json::Value>,
+) -> Result<Response, YfError> {
+    let retry: &RetryConfig = client.retry();
+    let host = url.host_str().unwrap_or_default();
+    let mut attempt = 0u32;
+
+    loop {
+        throttle(host, client.min_interval()).await;
+        let mut request = body.map_or_else(
+            || client.http().get(url.clone()),
+            |body| client.http().post(url.clone()).json(body),
+        );
+        request = request.headers(headers.clone());
+        match request.send().await {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                if status == 200 {
+                    return Ok(response);
+                }
+                let should_retry = retry.enabled
+                    && attempt < retry.max_retries
+                    && retry.retry_on_status.contains(&status);
+                if should_retry {
+                    let delay = retry.delay_for_attempt(attempt);
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(map_status(status, url));
+            }
+            Err(err) => {
+                let timed_out = err.is_timeout();
+                let connect = err.is_connect();
+                let should_retry = retry.enabled
+                    && attempt < retry.max_retries
+                    && ((timed_out && retry.retry_on_timeout)
+                        || (connect && retry.retry_on_connect));
+                if should_retry {
+                    let delay = retry.delay_for_attempt(attempt);
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                return Err(err.into());
+            }
+        }
+    }
 }
 
 /// GET a TSETMC CDN JSON endpoint and deserialize the unwrapped payload.
@@ -213,7 +266,44 @@ pub async fn tsetmc_get_text(client: &YfClient, url_or_path: &str) -> Result<Str
 
 /// GET JSON from an absolute URL (no TSETMC envelope unwrap unless single-key).
 pub async fn get_json<T: DeserializeOwned>(client: &YfClient, url: &Url) -> Result<T, YfError> {
-    let response = send_with_retry(client, url, default_headers()).await?;
+    read_json(client, url, default_headers(), None).await
+}
+
+/// GET JSON with extra headers (API keys). Default `Accept` headers fill any gaps.
+pub async fn get_json_headers<T: DeserializeOwned>(
+    client: &YfClient,
+    url: &Url,
+    headers: HeaderMap,
+) -> Result<T, YfError> {
+    read_json(client, url, merge_headers(headers), None).await
+}
+
+/// POST a JSON body and decode the JSON response.
+pub async fn post_json<T: DeserializeOwned>(
+    client: &YfClient,
+    url: &Url,
+    body: &serde_json::Value,
+    headers: HeaderMap,
+) -> Result<T, YfError> {
+    read_json(client, url, merge_headers(headers), Some(body)).await
+}
+
+fn merge_headers(mut headers: HeaderMap) -> HeaderMap {
+    for (name, value) in default_headers() {
+        if let Some(name) = name {
+            headers.entry(name).or_insert(value);
+        }
+    }
+    headers
+}
+
+async fn read_json<T: DeserializeOwned>(
+    client: &YfClient,
+    url: &Url,
+    headers: HeaderMap,
+    body: Option<&serde_json::Value>,
+) -> Result<T, YfError> {
+    let response = send_with_body(client, url, headers, body).await?;
     let bytes = response.bytes().await?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|err| YfError::InvalidData(format!("non-utf8 body: {err}")))?;

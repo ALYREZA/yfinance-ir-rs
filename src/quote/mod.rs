@@ -399,6 +399,10 @@ pub(crate) async fn fetch_quote(
         DataSource::Sci => sci_quote(client, instrument).await,
         DataSource::Tgju => tgju_quote(client, instrument, display).await,
         DataSource::Crypto => crypto_quote(client, instrument, display).await,
+        other if other.is_world() => crate::providers::world::fetch_quote(client, instrument).await,
+        other => Err(YfError::Unsupported(format!(
+            "quotes are not available for {other:?}"
+        ))),
     }
 }
 
@@ -569,6 +573,26 @@ pub(crate) async fn fetch_info(
             info.change_percent = quote.change_percent;
             Ok(info)
         }
+        other if other.is_world() => {
+            let quote = crate::providers::world::fetch_quote(client, instrument).await?;
+            let mut info = Info::base(instrument);
+            info.exchange = Some(other.label().into());
+            info.currency = quote.currency;
+            info.regular_market_price = quote.regular_market_price;
+            info.previous_close = quote.previous_close;
+            info.open = quote.open;
+            info.day_high = quote.day_high;
+            info.day_low = quote.day_low;
+            info.close = quote.close;
+            info.volume = quote.volume;
+            info.change = quote.change;
+            info.change_percent = quote.change_percent;
+            info.last_trade_date = quote.last_trade_date;
+            Ok(info)
+        }
+        other => Err(YfError::Unsupported(format!(
+            "info is not available for {other:?}"
+        ))),
     }
 }
 

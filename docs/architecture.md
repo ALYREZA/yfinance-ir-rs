@@ -12,7 +12,7 @@ Pinned Rust reference: `bad87d52e0bf7338c9fb7a005c2fbaf1e0259fe1` (`yfinance-rs`
 - Tokio + Reqwest + Serde; decimal money via `paft` / `rust_decimal`.
 - Typed errors; never fabricate missing values.
 - Automatic provider selection through symbol resolution (TSETMC / SCI / TGJU /
-  crypto; Codal via equity tickers).
+  crypto / `VENUE:SYMBOL` world venues; Codal via equity tickers).
 - Client-wide display currency, calendar, and crypto-exchange prefs with
   per-builder overrides where applicable.
 - Offline-first tests using recorded fixtures from the Python package.
@@ -26,7 +26,7 @@ Resolve             normalize + Instrument + provider routing
         │
 History / feature   adjust, assemble, period windowing, fundamentals
         │
-Providers           tsetmc | sci | codal | tgju | crypto   (wire + HTTP paths)
+Providers           tsetmc | sci | codal | tgju | crypto | world   (wire + HTTP paths)
         │
 Core                YfClient, prefs, net, retry, errors, conversions
         │
@@ -37,7 +37,7 @@ paft                Candle, Ohlc, Action, Currency, Money, Interval, Range, …
 |-------|------------|----------------|
 | Public façade | `ticker`, `history`, `download`, `search`, `quote`, `fundamentals`, `market`, `lib` | yfinance-rs-like builders and methods |
 | Resolve | `resolve` | Persian normalize, Instrument, CPI / TGJU / crypto / TSETMC routing |
-| Providers | `providers::{tsetmc,codal,sci,tgju,crypto}` | Exact upstream URLs, headers, Serde wire types |
+| Providers | `providers::{tsetmc,codal,sci,tgju,crypto,world}` | Exact upstream URLs, headers, Serde wire types |
 | History transforms | `history` | Daily/index/intraday/SCI/TGJU/crypto fetch, corporate-action factors |
 | Core | `core` | Client builder, prefs (`DisplayCurrency`, `CalendarPref`, `CryptoExchange`), HTTP GET, retry, `YfError` |
 | Domain models | `paft` (+ thin IR extensions only when needed) | Public financial types |
@@ -47,7 +47,8 @@ builders. Wire structs stay `pub(crate)`.
 
 ## Date and currency prefs
 
-- `DisplayCurrency::{Irr, Irt}` — default Rial; IRT = Rial ÷ 10. SCI index levels ignore currency. TGJU is Rial; crypto UDF Rial quotes are Toman and converted to Rial before this scale.
+- `DisplayCurrency::{Irr, Irt}` — default Rial; IRT = Rial ÷ 10. SCI index levels ignore currency. TGJU is Rial; crypto UDF Rial quotes are Toman and converted to Rial before this scale. World-venue prices are not scaled.
+- Credentials are optional builder fields, not environment variables. Only Alpaca (`alpaca_credentials`), Oanda (`oanda_token`), and CoinMarketCap gauges (`coinmarketcap_key`) require one. See [Credentials](data-sources.md#credentials). `world_upstream` redirects those hosts for offline tests.
 - `CalendarPref::{Gregorian, Jalali}` — affects period/`ytd` (1 Farvardin), Jalali string parsing, optional Jalali labels. **`Candle.ts` stays Gregorian `DateTime<Utc>`.**
 - `CryptoExchange::{Nobitex, Wallex}` — default Nobitex; set on `YfClientBuilder::crypto_exchange`.
 - Set on `YfClientBuilder`; override on builders via `.currency(...)` / `.calendar(...)`.

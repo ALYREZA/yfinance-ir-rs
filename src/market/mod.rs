@@ -231,6 +231,9 @@ pub(crate) async fn orderbook(
     instrument: &ResolvedInstrument,
     display: DisplayCurrency,
 ) -> Result<OrderBook, YfError> {
+    if crate::providers::world::has_orderbook(instrument.source) {
+        return crate::providers::world::fetch_orderbook(client, instrument).await;
+    }
     if instrument.source == DataSource::Crypto {
         return crypto_orderbook(client, instrument, display).await;
     }

@@ -7,7 +7,9 @@ public API shape of [`yfinance-rs`](https://github.com/gramistella/yfinance-rs).
 
 > Status: pre-1.0. Covers TSETMC (daily / intraday / index history, quotes, info,
 > order book, client types, holders, options, news), Codal financial statements,
-> SCI CPI, TGJU FX/gold/coin, and Nobitex/Wallex crypto pairs. See
+> SCI CPI, TGJU FX/gold/coin, Nobitex/Wallex crypto pairs, and `VENUE:SYMBOL`
+> world markets (crypto exchanges, Yahoo/Alpaca, MOEX, Oanda, biquote, prediction
+> markets, crypto-cap charts, and CoinMarketCap gauges). See
 > [`docs/compatibility.md`](docs/compatibility.md).
 
 ## Quick start
@@ -57,6 +59,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Provider endpoints and units (Rial vs Toman) are documented in
 [`docs/data-sources.md`](docs/data-sources.md).
+
+## World markets
+
+Prefix the venue so these symbols do not collide with TSETMC names:
+
+```rust,no_run
+use yfinance_ir_rs::{Interval, Range, Ticker, YfClient};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = YfClient::builder()
+        .alpaca_credentials("key-id", "secret")
+        .oanda_token("practice-token")
+        .coinmarketcap_key("cmc-key")
+        .build()?;
+    let btc = Ticker::new(&client, "BINANCE:BTCUSDT.P")
+        .history(Some(Range::D5), Some(Interval::I1h), false)
+        .await?;
+    let cap = Ticker::new(&client, "CRYPTOCAP:TOTAL")
+        .history(Some(Range::M1), Some(Interval::D1), false)
+        .await?;
+    let _ = (btc, cap);
+    Ok(())
+}
+```
+
+Prices stay in the venue currency. MOEX's free feed is delayed 15 minutes by the
+exchange. A venue that does not publish the requested interval returns
+`YfError::Unsupported`.
+
+### Which sources need a token
+
+| Source | Token |
+|--------|--------|
+| TSETMC, Codal, SCI, TGJU, Nobitex, Wallex | None |
+| Binance, Coinbase, OKX, Kraken, Bybit, Bitget, KuCoin, Gate.io, MEXC, Bitvavo, Bitstamp, Hyperliquid, CoinGecko, DexScreener, crypto-cap charts, Yahoo, MOEX, biquote, Polymarket, Kalshi | None |
+| Alpaca | `YfClientBuilder::alpaca_credentials` (key id and secret) |
+| Oanda | `YfClientBuilder::oanda_token` (practice host unless `oanda_practice(false)`) |
+| Fear & Greed and Altcoin Season | `YfClientBuilder::coinmarketcap_key` |
+
+Crypto-cap charts (`CRYPTOCAP:TOTAL` and the dominance series) do not use the
+CoinMarketCap key. A missing key returns `YfError::InvalidParams`.
 
 ## News dates
 

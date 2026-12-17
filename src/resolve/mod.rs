@@ -17,6 +17,94 @@ pub enum DataSource {
     Sci,
     /// Crypto exchanges (Nobitex / Wallex).
     Crypto,
+    /// Binance spot, and USDⓈ-M perpetuals when the symbol ends in `.P`.
+    Binance,
+    /// Coinbase Exchange (`BTC-USD`).
+    Coinbase,
+    /// OKX spot (`BTC-USDT`).
+    Okx,
+    /// Kraken public tickers (`XBTUSD`).
+    Kraken,
+    /// Bybit spot, and linear perpetuals when the symbol ends in `.P`.
+    Bybit,
+    /// Bitget spot, and USDT-M perpetuals when the symbol ends in `.P`.
+    Bitget,
+    /// `KuCoin` spot (`BTC-USDT`).
+    KuCoin,
+    /// Gate.io spot (`BTC_USDT`).
+    Gate,
+    /// MEXC spot (`BTCUSDT`).
+    Mexc,
+    /// Bitvavo spot (`BTC-EUR`).
+    Bitvavo,
+    /// Bitstamp (`btcusd`).
+    Bitstamp,
+    /// Hyperliquid perpetuals (`BTC`).
+    Hyperliquid,
+    /// `CoinGecko` coin ids (`bitcoin`), priced in USD.
+    CoinGecko,
+    /// On-chain pools via `GeckoTerminal` (`ethereum/0x…`).
+    DexScreener,
+    /// Crypto market-cap indices: `TOTAL`, `TOTAL2`, `TOTAL3`, `BTC.D`, `ETH.D`, `USDT.D`.
+    CryptoCap,
+    /// Yahoo Finance charts (US stocks, ETFs, indices).
+    Yahoo,
+    /// Alpaca stock bars. Requires `YfClientBuilder::alpaca_credentials`.
+    Alpaca,
+    /// Moscow Exchange shares and funds. The exchange delays the free feed 15 minutes.
+    Moex,
+    /// Oanda forex, metals, and index CFDs. Requires `YfClientBuilder::oanda_token`.
+    Oanda,
+    /// biquote indicative prices (no key, short history).
+    Biquote,
+    /// Polymarket outcome prices, as probabilities.
+    Polymarket,
+    /// Kalshi market prices, as probabilities (`SERIES/TICKER`).
+    Kalshi,
+    /// `CoinMarketCap` Fear & Greed and Altcoin Season. Requires a Pro key.
+    CoinMarketCap,
+}
+
+impl DataSource {
+    /// Short label used in `VENUE:SYMBOL` and error text.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Tsetmc => "TSETMC",
+            Self::Tgju => "TGJU",
+            Self::Sci => "SCI",
+            Self::Crypto => "CRYPTO",
+            Self::Binance => "BINANCE",
+            Self::Coinbase => "COINBASE",
+            Self::Okx => "OKX",
+            Self::Kraken => "KRAKEN",
+            Self::Bybit => "BYBIT",
+            Self::Bitget => "BITGET",
+            Self::KuCoin => "KUCOIN",
+            Self::Gate => "GATE",
+            Self::Mexc => "MEXC",
+            Self::Bitvavo => "BITVAVO",
+            Self::Bitstamp => "BITSTAMP",
+            Self::Hyperliquid => "HYPERLIQUID",
+            Self::CoinGecko => "COINGECKO",
+            Self::DexScreener => "DEXSCREENER",
+            Self::CryptoCap => "CRYPTOCAP",
+            Self::Yahoo => "YAHOO",
+            Self::Alpaca => "ALPACA",
+            Self::Moex => "MOEX",
+            Self::Oanda => "OANDA",
+            Self::Biquote => "BIQUOTE",
+            Self::Polymarket => "POLYMARKET",
+            Self::Kalshi => "KALSHI",
+            Self::CoinMarketCap => "CMC",
+        }
+    }
+
+    /// Whether this source is one of the international venues (`VENUE:SYMBOL`).
+    #[must_use]
+    pub const fn is_world(self) -> bool {
+        !matches!(self, Self::Tsetmc | Self::Tgju | Self::Sci | Self::Crypto)
+    }
 }
 
 /// Instrument kind classification.
@@ -41,6 +129,8 @@ pub enum InstrumentKind {
     Crypto,
     /// Macro series (CPI).
     Macro,
+    /// Prediction-market probability (Polymarket / Kalshi).
+    Prediction,
 }
 
 /// Resolved market instrument.
@@ -315,6 +405,9 @@ pub async fn resolve(client: &YfClient, query: &str) -> Result<ResolvedInstrumen
     let raw = query.trim();
     if raw.is_empty() {
         return Err(YfError::NotFound(query.to_owned()));
+    }
+    if let Some(instrument) = crate::providers::world::resolve_offline(raw)? {
+        return Ok(instrument);
     }
     let key = normalize(raw);
 

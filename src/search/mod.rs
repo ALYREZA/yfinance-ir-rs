@@ -2,7 +2,8 @@
 
 use crate::core::{YfClient, YfError};
 use crate::providers::tsetmc;
-use crate::resolve::normalize;
+use crate::providers::world;
+use crate::resolve::{DataSource, normalize};
 
 const DEFAULT_MAX_RESULTS: usize = 10;
 
@@ -22,6 +23,8 @@ pub struct SearchResult {
     pub exchange: Option<String>,
     /// Market board title (`cgrValCotTitle`).
     pub market: Option<String>,
+    /// Provider that produced the hit. Pass [`Self::symbol`] to [`crate::Ticker::new`].
+    pub source: crate::resolve::DataSource,
 }
 
 /// Search response.
@@ -53,6 +56,7 @@ pub struct SearchBuilder {
     client: YfClient,
     query: String,
     max_results: usize,
+    source: Option<DataSource>,
 }
 
 impl SearchBuilder {
@@ -63,6 +67,7 @@ impl SearchBuilder {
             client: client.clone(),
             query: query.into(),
             max_results: DEFAULT_MAX_RESULTS,
+            source: None,
         }
     }
 
@@ -70,6 +75,13 @@ impl SearchBuilder {
     #[must_use]
     pub const fn max_results(mut self, n: usize) -> Self {
         self.max_results = n;
+        self
+    }
+
+    /// Search one venue. A `VENUE:` prefix on the query wins over this.
+    #[must_use]
+    pub const fn source(mut self, source: DataSource) -> Self {
+        self.source = Some(source);
         self
     }
 
@@ -81,6 +93,11 @@ impl SearchBuilder {
         let query = self.query.trim();
         if query.is_empty() {
             return Err(YfError::InvalidParams("search query is empty".into()));
+        }
+        if let Some(response) =
+            world_search(&self.client, query, self.source, self.max_results).await?
+        {
+            return Ok(response);
         }
         let rows = tsetmc::search(&self.client, query).await?;
         let mut results: Vec<SearchResult> = Vec::new();
@@ -99,6 +116,7 @@ impl SearchBuilder {
                 isin: non_empty(row.c_isin),
                 exchange: non_empty(row.flow_title),
                 market: non_empty(row.cgr_val_cot_title),
+                source: DataSource::Tsetmc,
             });
         }
         Ok(SearchResponse { results })
@@ -111,4 +129,22 @@ impl SearchBuilder {
 /// Same as [`SearchBuilder::fetch`].
 pub async fn search(client: &YfClient, query: &str) -> Result<SearchResponse, YfError> {
     SearchBuilder::new(client, query).fetch().await
+}
+
+async fn world_search(
+    client: &YfClient,
+    query: &str,
+    selected: Option<DataSource>,
+    limit: usize,
+) -> Result<Option<SearchResponse>, YfError> {
+    if let Some(parsed) = world::parse(query)? {
+        let rest = query.split_once(':').map_or(query, |(_, rest)| rest.trim());
+        return Ok(Some(
+            world::search(client, parsed.source, rest, limit).await?,
+        ));
+    }
+    if let Some(source) = selected.filter(|source| source.is_world()) {
+        return Ok(Some(world::search(client, source, query, limit).await?));
+    }
+    Ok(None)
 }

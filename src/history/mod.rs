@@ -268,6 +268,16 @@ impl HistoryBuilder {
                 }
                 fetch_tgju_daily(&self.client, instrument, window, display).await
             }
+            (source, _) if source.is_world() => {
+                crate::providers::world::fetch_history(
+                    &self.client,
+                    instrument,
+                    self.interval,
+                    window,
+                    now,
+                )
+                .await
+            }
             (DataSource::Crypto, _) => {
                 let timeframe = match self.interval {
                     Interval::D1 => "1d",

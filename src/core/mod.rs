@@ -23,6 +23,6 @@ pub use prefs::{CalendarPref, CryptoExchange, DisplayCurrency};
 pub use retry::{Backoff, RetryConfig};
 
 pub(crate) use net::{
-    get_bytes, get_json, get_text, get_text_with, tsetmc_get_json, tsetmc_get_json_fresh,
-    tsetmc_get_text,
+    get_bytes, get_json, get_json_headers, get_text, get_text_with, post_json, tsetmc_get_json,
+    tsetmc_get_json_fresh, tsetmc_get_text,
 };

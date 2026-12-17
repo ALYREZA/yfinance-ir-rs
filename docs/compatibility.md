@@ -7,7 +7,7 @@ Upstream references (pinned for this crate revision):
 | Python behavior | `../yfinance-ir` | `6e9f039acb9fd017259f2d52357e0336fb6fa1d7` | `2026.11.3` |
 | Rust API / engineering | `../yfinance-rs` | `bad87d52e0bf7338c9fb7a005c2fbaf1e0259fe1` | `0.9.1` |
 
-**In-scope providers:** TSETMC, Codal, SCI, TGJU, Nobitex / Wallex.
+**In-scope providers:** TSETMC, Codal, SCI, TGJU, Nobitex / Wallex, and `VENUE:SYMBOL` world venues (crypto exchanges, crypto-cap, Yahoo, Alpaca, MOEX, Oanda, biquote, Polymarket, Kalshi, CoinMarketCap gauges).
 
 Status legend: **Done** · **Partial** · **Planned** · **Deferred** · **N/A**
 
@@ -15,20 +15,20 @@ Status legend: **Done** · **Partial** · **Planned** · **Deferred** · **N/A**
 
 | Capability | yfinance-rs | yfinance-ir (Python) | yfinance-ir-rs | Notes |
 |------------|-------------|----------------------|----------------|-------|
-| `YfClient::default` / `builder` | Yes | No dedicated client | Done | + `display_currency` / `calendar` / `crypto_exchange` prefs |
+| `YfClient::default` / `builder` | Yes | No dedicated client | Done | + display currency, calendar, crypto exchange; Alpaca / Oanda / CoinMarketCap keys when those sources are used |
 | `Ticker::new` | Yes | `Ticker(symbol)` | Done | Takes `&YfClient` |
-| `Ticker::history` | Yes | `Ticker.history(**kwargs)` | Done | TSETMC daily + index + SCI monthly + TGJU daily + crypto `1d`/`1h`; TSETMC intraday |
+| `Ticker::history` | Yes | `Ticker.history(**kwargs)` | Done | TSETMC, SCI, TGJU, local crypto, and world venues at their native intervals |
 | `HistoryBuilder` | Yes | Internal `history.history()` | Done | `range` / `between` / `between_jalali` / `currency` / `calendar` |
-| `Ticker::quote` | Yes | via `info` / closing price | Done | TSETMC, TGJU, crypto, SCI |
+| `Ticker::quote` | Yes | via `info` / closing price | Done | TSETMC, TGJU, crypto, SCI, world venues (crypto-cap charts are history-only) |
 | `Ticker::info` / `fast_info` | Yes | `Ticker.info` | Done | Equity / ETF / index / SCI / TGJU / crypto shapes |
 | `Ticker::actions` | Yes | `dividends` / `splits` / `actions` | Done | Dedicated API + history |
 | `DownloadBuilder` | Yes | `download()` / `Tickers` | Done | Concurrent multi-symbol |
-| `SearchBuilder` | Yes | `Search` | Done | TSETMC instrument search |
+| `SearchBuilder` | Yes | `Search` | Done | TSETMC; `VENUE:` search where the venue publishes a list or search endpoint |
 | Fundamentals builders | Yes (Yahoo) | Codal statements | Done | Income / BS / CF / monthly |
 | Options | Yes | `option_chain` | Done | `options()` → Unix timestamps; `option_chain(Option<i64>)`; `option_chain_on(&str)` accepts Jalali |
 | News | Yes | Codal prepared + supervisor msgs | Done | `Ticker::news` / `NewsBuilder` → `NewsArticle.published_at` (see [data-sources news dates](data-sources.md#news-dates)) |
 | Holders | Yes | `major_holders` | Done | TSETMC shareholders |
-| Order book / client types | N/A | `orderbook` / `client_types` | Done | TSETMC extras; crypto order book (Nobitex) |
+| Order book / client types | N/A | `orderbook` / `client_types` | Done | TSETMC extras; Nobitex; Binance and Bybit (spot and perpetual) |
 | ESG / analysis / screener / stream | Yes | N/A | N/A | No Iranian provider analogue |
 
 ## Providers
@@ -40,6 +40,7 @@ Status legend: **Done** · **Partial** · **Planned** · **Deferred** · **N/A**
 | SCI (amar.org.ir) | Monthly CPI | Inflation fields | `CPI` / `CPI_URBAN` / `CPI_RURAL` | N/A | N/A | Done |
 | TGJU | Daily OHLC (summary-table + profile chart fallback) | Last bar / info | Alias + slug | N/A | N/A | Done |
 | Nobitex / Wallex | UDF `1d` / `1h` (Toman for Rial quotes) | `/market/stats` / markets | Pair grammar offline | Nobitex `/v3/orderbook` | N/A | Done |
+| World `VENUE:SYMBOL` | Native candles (no silent roll-up) | Venue ticker or last candles | Prefix offline; text search on Binance, Bybit, OKX, Yahoo, CoinGecko, DexScreener, MOEX, Polymarket | Binance and Bybit | N/A | Done. Keys only for Alpaca, Oanda, and CoinMarketCap gauges ([credentials](data-sources.md#credentials)) |
 
 ## Financial behavior
 

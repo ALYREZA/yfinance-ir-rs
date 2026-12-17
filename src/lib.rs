@@ -16,6 +16,11 @@
 //! - **TGJU**: FX / gold / coin daily series (`USD`, `GOLD18`, `COIN`, …).
 //! - **Crypto**: Nobitex / Wallex pairs (`BTC-IRT`, `ETH-USDT`, …) via public UDF REST
 //!   ([`CryptoExchange`] on the client builder).
+//! - **World venues**: `VENUE:SYMBOL` history and quotes for crypto exchanges,
+//!   crypto-cap charts, Yahoo, Alpaca, MOEX, Oanda, biquote, prediction markets,
+//!   and `CoinMarketCap` gauges. Prices stay in the venue currency. Only
+//!   [`YfClientBuilder::alpaca_credentials`], [`YfClientBuilder::oanda_token`],
+//!   and [`YfClientBuilder::coinmarketcap_key`] need a key.
 //!
 //! Monetary values are Rial (`IRR`) by default; set
 //! [`YfClientBuilder::display_currency`] (or `.currency(...)` on builders) to Toman
@@ -52,6 +57,8 @@ pub mod core;
 pub mod download;
 /// Codal financial statements.
 pub mod fundamentals;
+/// CoinMarketCap Fear & Greed and Altcoin Season gauges.
+pub mod gauges;
 /// Historical OHLCV builders.
 pub mod history;
 /// Order book, client types, holders and options.
@@ -77,6 +84,7 @@ pub use download::{
     DownloadBuilder, DownloadConcurrency, DownloadEntry, DownloadFailure, DownloadResponse,
 };
 pub use fundamentals::StatementTable;
+pub use gauges::{MarketGauge, altcoin_season, fear_greed};
 pub use history::HistoryBuilder;
 pub use market::{
     ClientTypeDay, ClientTypes, MajorHolder, OptionChain, OptionContract, OptionUnderlying,

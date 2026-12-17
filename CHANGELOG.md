@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-17
+
+### Added
+
+- International `VENUE:SYMBOL` markets: crypto venues (Binance, Coinbase, OKX, Kraken,
+  Bybit, Bitget, KuCoin, Gate, MEXC, Bitvavo, Bitstamp, Hyperliquid, CoinGecko,
+  DexScreener), crypto-cap charts (`TOTAL`, `TOTAL2`, `TOTAL3`, `BTC.D`, `ETH.D`,
+  `USDT.D`), Binance / Bybit / Bitget perpetuals (`.P`) with Binance and Bybit order
+  books, Yahoo and Alpaca US listings, MOEX shares, Oanda CFDs, biquote, Polymarket
+  and Kalshi probabilities, and CoinMarketCap Fear & Greed / Altcoin Season.
+- Optional client keys: `YfClientBuilder::alpaca_credentials`, `oanda_token`,
+  `oanda_practice`, and `coinmarketcap_key`. Only Alpaca, Oanda, and the
+  CoinMarketCap gauges read them. `world_upstream` redirects those hosts for tests.
+- `fear_greed` and `altcoin_season` for the latest gauge reading.
+
+### Compatibility
+
+- Source-compatible with 0.5.0. Existing TSETMC, Codal, SCI, TGJU, and Nobitex/Wallex
+  call sites are unchanged. `DataSource`, `InstrumentKind`, and `SearchResult` stay
+  `#[non_exhaustive]`. A Cargo requirement of `0.5` accepts this release.
+
 ## [0.5.0] - 2026-12-17
 
 ### Added

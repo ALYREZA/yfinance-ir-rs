@@ -146,14 +146,67 @@ Native REST (no `ccxt`). Default exchange: Nobitex (`YfClientBuilder::crypto_exc
 UDF Rial-quote bars are **Toman**; converted to Rial before `DisplayCurrency`.
 Intervals: `1d`, `1h` (Python parity).
 
+## Credentials
+
+Most sources are public. A missing key returns `YfError::InvalidParams` and does
+not fall back to another host. Keys are set on `YfClientBuilder`; they are not
+read from the environment.
+
+| Source | Key | Builder |
+|--------|-----|---------|
+| TSETMC, Codal, SCI, TGJU, Nobitex, Wallex | None | — |
+| Binance, Coinbase, OKX, Kraken, Bybit, Bitget, KuCoin, Gate, MEXC, Bitvavo, Bitstamp, Hyperliquid, CoinGecko, DexScreener | None | — |
+| `CRYPTOCAP` (`TOTAL`, `TOTAL2`, `TOTAL3`, `BTC.D`, `ETH.D`, `USDT.D`) | None | Website data-api, not the Pro API |
+| Yahoo, MOEX, biquote, Polymarket, Kalshi | None | — |
+| Alpaca (`ALPACA:`) | **Required** | `alpaca_credentials(key_id, secret)` → headers `APCA-API-KEY-ID` and `APCA-API-SECRET-KEY` |
+| Oanda (`OANDA:`) | **Required** | `oanda_token` → `Authorization: Bearer`. Practice host (`api-fxpractice`) is the default; `oanda_practice(false)` uses `api-fxtrade` |
+| CoinMarketCap gauges (`CMC:FEAR_GREED`, `CMC:ALTCOIN_SEASON`, `fear_greed`, `altcoin_season`) | **Required** | `coinmarketcap_key` → header `X-CMC_PRO_API_KEY` |
+
+## World venues (`VENUE:SYMBOL`)
+
+Resolved before Iranian providers. Prices stay in the venue currency (`USDT`, `USD`,
+`RUB`, …). `XXX` marks a dimensionless series (dominance, probability, gauge).
+Unsupported intervals return `YfError::Unsupported`. Missing keys return
+`YfError::InvalidParams`. MOEX's free ISS feed is delayed 15 minutes by the exchange.
+
+| Prefix | History | Quote | Notes |
+|--------|---------|-------|-------|
+| `BINANCE` | `api.binance.com/api/v3/klines`; `.P` → `fapi.binance.com/fapi/v1/klines` | `/ticker/24hr` | Order book `/depth?limit=20` (spot and USDⓈ-M). Search: `exchangeInfo` |
+| `MEXC` | `api.mexc.com/api/v3/klines` | `/ticker/24hr` | |
+| `BYBIT` | `api.bybit.com/v5/market/kline` (`spot` or `linear`) | `/v5/market/tickers` | Order book `/v5/market/orderbook`. Search: instruments-info |
+| `BITGET` | `api.bitget.com/api/v2/spot/market/candles`; `.P` → mix `USDT-FUTURES` | spot tickers / mix ticker | One page (limit 200) |
+| `OKX` | `www.okx.com/api/v5/market/history-candles` | `/market/ticker` | Search: public instruments |
+| `KRAKEN` | `api.kraken.com/0/public/OHLC` | `/Ticker` | |
+| `COINBASE` | `api.exchange.coinbase.com/products/{id}/candles` | `/stats` | |
+| `KUCOIN` | `api.kucoin.com/api/v1/market/candles` | `/market/stats` | |
+| `GATE` | `api.gateio.ws/api/v4/spot/candlesticks` | `/tickers` | |
+| `BITVAVO` | `api.bitvavo.com/v2/{market}/candles` | `/ticker/24h` | |
+| `BITSTAMP` | `www.bitstamp.net/api/v2/ohlc/{pair}/` | `/ticker/{pair}/` | Symbol is lowercased |
+| `HYPERLIQUID` | POST `api.hyperliquid.xyz/info` `candleSnapshot` | `allMids` | |
+| `COINGECKO` | `/coins/{id}/market_chart` bucketed to OHLC | `/simple/price` | Search: `/search` |
+| `DEXSCREENER` | GeckoTerminal `api/v2/networks/{n}/pools/{p}/ohlcv` | DexScreener `/latest/dex/pairs/{chain}/{pair}` | Symbol is `network/pool` |
+| `CRYPTOCAP` | CMC data-api `global-metrics/quotes/historical?format=chart_altcoin` | — | `TOTAL` / `TOTAL2` / `TOTAL3` / `BTC.D` / `ETH.D` / `USDT.D`. `USDT.D` uses coin id 825, convertId 2781. `TOTAL3` = total × (1 − btcDom/100 − ethDom/100) |
+| `YAHOO` | `query1.finance.yahoo.com/v8/finance/chart/{symbol}` | same chart, `range=5d` | Search: `/v1/finance/search` |
+| `ALPACA` | `data.alpaca.markets/v2/stocks/{sym}/bars` | `/snapshot` | Headers `apca-api-key-id` / `apca-api-secret-key` |
+| `MOEX` | `iss.moex.com/iss/.../shares/securities/{sym}/candles.json` | board `TQBR` marketdata | Search: `/iss/securities.json`. Exchange-delayed |
+| `OANDA` | `{practice or live}/v3/instruments/{id}/candles?price=M` | same candles, `granularity=D&count=2` | `Authorization: Bearer`. Practice host is the default |
+| `BIQUOTE` | `biquote.io/api/{symbol}/ohlc` | `/api/latest` | Short history |
+| `POLYMARKET` | `data-api.polymarket.com/v2/prices-history` | `clob.polymarket.com/midpoint` | Flat OHLC = probability. Search: gamma `public-search` |
+| `KALSHI` | `external-api.kalshi.com/.../series/{s}/markets/{m}/candlesticks` | `/markets/{ticker}` | Symbol is `SERIES/TICKER` |
+| `CMC` | Fear & Greed `/v3/fear-and-greed/historical`; Altcoin Season `/v1/altcoin-season-index/historical` | `fear_greed` / `altcoin_season` latest | Header `x-cmc_pro_api_key`. Daily only. Symbols `FEAR_GREED`, `ALTCOIN_SEASON` |
+
+Paging stops after 40 pages, a short page, or the window start. The returned tail is
+what the venue published.
+
 ## Symbol resolution order
 
-1. Crypto regex `^[A-Z0-9]{2,10}-(IRT|USDT|RLS)$` (no network)
-2. SCI exact alias (`CPI` / `CPI_URBAN` / `CPI_RURAL`)
-3. TGJU alias (`USD`, `GOLD18`, …) or bare `[a-z0-9_]+` slug
-4. InsCode `^\d{10,20}$` → identity
-5. ISIN `^IR[A-Z0-9]{10}$` → **not found** (no local cache port)
-6. TSETMC symbol exact `lVal18AFC` (normalize); multi-hit → latest `dEven`
-7. Index `lVal30` on flows 1 then 2
+1. `VENUE:SYMBOL` (no network) when the prefix is a world venue
+2. Crypto regex `^[A-Z0-9]{2,10}-(IRT|USDT|RLS)$` (no network)
+3. SCI exact alias (`CPI` / `CPI_URBAN` / `CPI_RURAL`)
+4. TGJU alias (`USD`, `GOLD18`, …) or bare `[a-z0-9_]+` slug
+5. InsCode `^\d{10,20}$` → identity
+6. ISIN `^IR[A-Z0-9]{10}$` → **not found** (no local cache port)
+7. TSETMC symbol exact `lVal18AFC` (normalize); multi-hit → latest `dEven`
+8. Index `lVal30` on flows 1 then 2
 
 Normalize: NFKC; `ي→ی`, `ك→ک`, `ة→ه`; strip ZWNJ/LRM/RLM; squeeze whitespace.

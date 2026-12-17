@@ -43,6 +43,13 @@ struct ClientInner {
     min_interval: Duration,
     display_currency: DisplayCurrency,
     calendar: CalendarPref,
+    /// When set, world-venue requests are sent to this origin (offline tests).
+    world_upstream: Option<Url>,
+    alpaca_key_id: Option<String>,
+    alpaca_secret: Option<String>,
+    oanda_token: Option<String>,
+    oanda_practice: bool,
+    coinmarketcap_key: Option<String>,
 }
 
 /// Async HTTP client shared by all market data builders.
@@ -148,6 +155,40 @@ impl YfClient {
     pub(crate) fn retry(&self) -> &RetryConfig {
         &self.inner.retry
     }
+
+    /// Rewrite a world-venue URL onto [`YfClientBuilder::world_upstream`] when one is set.
+    pub(crate) fn map_world_url(&self, raw: &str) -> Result<Url, YfError> {
+        let mut url = Url::parse(raw)?;
+        if let Some(base) = &self.inner.world_upstream {
+            url.set_scheme(base.scheme()).map_err(|()| {
+                YfError::Url(format!("cannot use scheme {} for {raw}", base.scheme()))
+            })?;
+            url.set_host(base.host_str())
+                .map_err(|_| YfError::Url(format!("cannot use host of {base} for {raw}")))?;
+            let _ = url.set_port(base.port());
+        }
+        Ok(url)
+    }
+
+    pub(crate) fn alpaca_key_id(&self) -> Option<&str> {
+        self.inner.alpaca_key_id.as_deref()
+    }
+
+    pub(crate) fn alpaca_secret(&self) -> Option<&str> {
+        self.inner.alpaca_secret.as_deref()
+    }
+
+    pub(crate) fn oanda_token(&self) -> Option<&str> {
+        self.inner.oanda_token.as_deref()
+    }
+
+    pub(crate) fn oanda_practice(&self) -> bool {
+        self.inner.oanda_practice
+    }
+
+    pub(crate) fn coinmarketcap_key(&self) -> Option<&str> {
+        self.inner.coinmarketcap_key.as_deref()
+    }
 }
 
 /// Builder for [`YfClient`].
@@ -170,6 +211,12 @@ pub struct YfClientBuilder {
     display_currency: DisplayCurrency,
     calendar: CalendarPref,
     custom_client: Option<Client>,
+    world_upstream: Option<Url>,
+    alpaca_key_id: Option<String>,
+    alpaca_secret: Option<String>,
+    oanda_token: Option<String>,
+    oanda_practice: bool,
+    coinmarketcap_key: Option<String>,
 }
 
 impl Default for YfClientBuilder {
@@ -192,6 +239,12 @@ impl Default for YfClientBuilder {
             display_currency: DisplayCurrency::Irr,
             calendar: CalendarPref::Gregorian,
             custom_client: None,
+            world_upstream: None,
+            alpaca_key_id: None,
+            alpaca_secret: None,
+            oanda_token: None,
+            oanda_practice: true,
+            coinmarketcap_key: None,
         }
     }
 }
@@ -323,6 +376,48 @@ impl YfClientBuilder {
         self
     }
 
+    /// Send Binance, Yahoo, and the other world-venue requests to this origin.
+    ///
+    /// The path and query are kept. Used by offline tests and private mirrors.
+    #[must_use]
+    pub fn world_upstream(mut self, url: Url) -> Self {
+        self.world_upstream = Some(url);
+        self
+    }
+
+    /// Alpaca market-data key id and secret (`APCA-API-KEY-ID` / `APCA-API-SECRET-KEY`).
+    #[must_use]
+    pub fn alpaca_credentials(
+        mut self,
+        key_id: impl Into<String>,
+        secret: impl Into<String>,
+    ) -> Self {
+        self.alpaca_key_id = Some(key_id.into());
+        self.alpaca_secret = Some(secret.into());
+        self
+    }
+
+    /// Oanda personal access token. Practice (`api-fxpractice`) is the default host.
+    #[must_use]
+    pub fn oanda_token(mut self, token: impl Into<String>) -> Self {
+        self.oanda_token = Some(token.into());
+        self
+    }
+
+    /// Use Oanda's live host (`api-fxtrade`) instead of the practice host.
+    #[must_use]
+    pub const fn oanda_practice(mut self, practice: bool) -> Self {
+        self.oanda_practice = practice;
+        self
+    }
+
+    /// `CoinMarketCap` Pro key for Fear & Greed and Altcoin Season (`X-CMC_PRO_API_KEY`).
+    #[must_use]
+    pub fn coinmarketcap_key(mut self, key: impl Into<String>) -> Self {
+        self.coinmarketcap_key = Some(key.into());
+        self
+    }
+
     /// Build the client.
     ///
     /// # Errors
@@ -403,6 +498,12 @@ impl YfClientBuilder {
                 min_interval: self.min_interval,
                 display_currency: self.display_currency,
                 calendar: self.calendar,
+                world_upstream: self.world_upstream,
+                alpaca_key_id: self.alpaca_key_id,
+                alpaca_secret: self.alpaca_secret,
+                oanda_token: self.oanda_token,
+                oanda_practice: self.oanda_practice,
+                coinmarketcap_key: self.coinmarketcap_key,
             }),
         })
     }
