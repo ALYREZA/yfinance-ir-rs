@@ -3,7 +3,7 @@
 use unicode_normalization::UnicodeNormalization;
 
 use crate::core::{YfClient, YfError};
-use crate::providers::{sci, tsetmc};
+use crate::providers::{crypto, sci, tgju, tsetmc};
 
 /// Upstream data provider selected by resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,41 +114,42 @@ fn is_isin(raw: &str) -> bool {
 }
 
 fn is_crypto_pair(raw: &str) -> bool {
-    let upper = raw.to_ascii_uppercase();
-    let Some((base, quote)) = upper.split_once('-') else {
-        return false;
-    };
-    let base_ok = (2..=10).contains(&base.len()) && base.bytes().all(|b| b.is_ascii_alphanumeric());
-    base_ok && matches!(quote, "IRT" | "USDT" | "RLS")
+    crypto::Pair::parse(raw).is_some()
 }
 
-fn is_tgju_query(raw: &str) -> bool {
-    let upper = raw.to_ascii_uppercase();
-    if matches!(
-        upper.as_str(),
-        "USD"
-            | "EUR"
-            | "AED"
-            | "GBP"
-            | "TRY"
-            | "CNY"
-            | "CAD"
-            | "AUD"
-            | "GOLD18"
-            | "GOLD24"
-            | "MESGHAL"
-            | "ONS"
-            | "COIN"
-            | "COIN_HALF"
-            | "COIN_QUARTER"
-            | "COIN_GRAM"
-    ) {
-        return true;
+fn crypto_instrument(raw: &str) -> ResolvedInstrument {
+    let pair = raw.trim().to_ascii_uppercase();
+    ResolvedInstrument {
+        ins_code: pair.clone(),
+        symbol: pair.clone(),
+        name: pair,
+        isin: None,
+        flow: 0,
+        kind: InstrumentKind::Crypto,
+        source: DataSource::Crypto,
+        alt_ins_codes: Vec::new(),
+        market: String::new(),
     }
-    !raw.is_empty()
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn tgju_instrument(query: &str, slug: &str) -> ResolvedInstrument {
+    let symbol = query.trim().to_ascii_uppercase();
+    let kind = if slug.starts_with("price_") {
+        InstrumentKind::Currency
+    } else {
+        InstrumentKind::Commodity
+    };
+    ResolvedInstrument {
+        ins_code: slug.to_owned(),
+        symbol,
+        name: slug.to_owned(),
+        isin: None,
+        flow: 0,
+        kind,
+        source: DataSource::Tgju,
+        alt_ins_codes: Vec::new(),
+        market: String::new(),
+    }
 }
 
 fn kind_from(isin: Option<&str>, market_title: &str, group_code: &str) -> InstrumentKind {
@@ -307,12 +308,8 @@ async fn match_index(client: &YfClient, key: &str) -> Result<Option<ResolvedInst
 /// Resolution order matches the Python package (its sqlite cache is not ported):
 /// crypto → SCI → TGJU → `InsCode` → ISIN → TSETMC symbol → TSETMC index name.
 ///
-/// Crypto pairs and TGJU aliases are recognized so callers get a typed
-/// [`YfError::Unsupported`] instead of a misleading TSETMC miss.
-///
 /// # Errors
-/// Returns [`YfError::NotFound`] when no provider recognizes the query,
-/// [`YfError::Unsupported`] for providers this crate does not implement, or
+/// Returns [`YfError::NotFound`] when no provider recognizes the query, or
 /// transport/data errors from upstream.
 pub async fn resolve(client: &YfClient, query: &str) -> Result<ResolvedInstrument, YfError> {
     let raw = query.trim();
@@ -322,21 +319,24 @@ pub async fn resolve(client: &YfClient, query: &str) -> Result<ResolvedInstrumen
     let key = normalize(raw);
 
     if is_crypto_pair(raw) {
-        return Err(YfError::Unsupported(format!(
-            "{raw}: crypto pairs (Nobitex / Wallex) are not supported by this crate; \
-             it covers TSETMC, Codal and SCI only"
-        )));
+        return Ok(crypto_instrument(raw));
     }
 
     if let Some(instrument) = sci_instrument(raw) {
         return Ok(instrument);
     }
 
-    if !is_ins_code(raw) && is_tgju_query(raw) {
-        return Err(YfError::Unsupported(format!(
-            "{raw}: TGJU FX / gold / coin series are not supported by this crate; \
-             it covers TSETMC, Codal and SCI only"
-        )));
+    if !is_ins_code(raw)
+        && let Some(slug) = tgju::slug_for(raw)
+    {
+        let upper = raw.to_ascii_uppercase();
+        let known_alias = tgju::ALIASES.iter().any(|(alias, _)| *alias == upper);
+        let bare_slug = raw
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if known_alias || bare_slug {
+            return Ok(tgju_instrument(raw, &slug));
+        }
     }
 
     if is_ins_code(raw) {

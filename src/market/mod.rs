@@ -13,9 +13,10 @@ use crate::core::{
     YfClient, YfError, date_to_deven, decimal_from_f64, decimal_from_rial, deven_to_date,
     u64_from_f64,
 };
-use crate::providers::tsetmc;
 use crate::providers::tsetmc::wire::OptionWatchRow;
-use crate::resolve::{InstrumentKind, ResolvedInstrument, normalize};
+use crate::providers::{crypto, tsetmc};
+use crate::resolve::{DataSource, InstrumentKind, ResolvedInstrument, normalize};
+use rust_decimal::prelude::ToPrimitive;
 
 /// One order-book level (`BestLimits`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,6 +231,9 @@ pub(crate) async fn orderbook(
     instrument: &ResolvedInstrument,
     display: DisplayCurrency,
 ) -> Result<OrderBook, YfError> {
+    if instrument.source == DataSource::Crypto {
+        return crypto_orderbook(client, instrument, display).await;
+    }
     require_tsetmc(instrument, "orderbook")?;
     let rows = tsetmc::best_limits(client, &instrument.ins_code).await?;
     let levels = rows
@@ -249,6 +253,59 @@ pub(crate) async fn orderbook(
         currency: display.to_currency()?,
         levels,
     })
+}
+
+async fn crypto_orderbook(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    display: DisplayCurrency,
+) -> Result<OrderBook, YfError> {
+    let pair = crypto::Pair::parse(&instrument.ins_code).ok_or_else(|| {
+        YfError::InvalidParams(format!("bad crypto pair: {}", instrument.ins_code))
+    })?;
+    let (bids, asks) = crypto::orderbook(client, &instrument.ins_code, 5).await?;
+    let depth = bids.len().max(asks.len());
+    let currency = if pair.is_rial_quote() {
+        display.to_currency()?
+    } else {
+        crate::core::currency_from_code(&pair.quote)?
+    };
+    let mut levels = Vec::with_capacity(depth);
+    for i in 0..depth {
+        let bid = bids.get(i).copied();
+        let ask = asks.get(i).copied();
+        let bid_price = bid.map(|(p, _)| p).and_then(|p| {
+            if pair.is_rial_quote() {
+                // Nobitex /v3 quotes Rial; display preference scales from Rial.
+                decimal_from_rial(p, display)
+            } else {
+                decimal_from_f64(p)
+            }
+        });
+        let ask_price = ask.map(|(p, _)| p).and_then(|p| {
+            if pair.is_rial_quote() {
+                decimal_from_rial(p, display)
+            } else {
+                decimal_from_f64(p)
+            }
+        });
+        levels.push(OrderBookLevel {
+            level: u32::try_from(i + 1).unwrap_or(u32::MAX),
+            bid_count: None,
+            bid_volume: bid
+                .map(|(_, q)| q)
+                .and_then(decimal_from_f64)
+                .and_then(|d| d.to_u64()),
+            bid_price,
+            ask_price,
+            ask_volume: ask
+                .map(|(_, q)| q)
+                .and_then(decimal_from_f64)
+                .and_then(|d| d.to_u64()),
+            ask_count: None,
+        });
+    }
+    Ok(OrderBook { currency, levels })
 }
 
 pub(crate) async fn client_types(

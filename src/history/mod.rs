@@ -1,11 +1,11 @@
 //! Historical OHLCV builders for Iranian instruments.
 //!
 //! Daily bars come from each source's daily feed (TSETMC equities / funds / bonds /
-//! options, TSETMC indices, SCI CPI). Longer candles (`5d`, `1wk`, `1mo`, `3mo`,
-//! `6mo`, `1y`, `2y`, `5y`, `10y`) are rolled up from those daily bars. TSETMC
-//! intraday bars, from one second through twelve hours, are rebuilt from the trade
-//! feed. Prices are reverse-adjusted client-side for corporate actions, matching
-//! `yfinance_ir.history`.
+//! options, TSETMC indices, SCI CPI, TGJU FX/gold/coin, crypto UDF). Longer candles
+//! (`5d`, `1wk`, `1mo`, `3mo`, `6mo`, `1y`, `2y`, `5y`, `10y`) are rolled up from
+//! those daily bars. TSETMC intraday bars, from one second through twelve hours,
+//! are rebuilt from the trade feed. Prices are reverse-adjusted client-side for
+//! corporate actions, matching `yfinance_ir.history`.
 
 pub(crate) mod adjust;
 pub(crate) mod intraday;
@@ -23,10 +23,11 @@ use paft::money::Currency;
 
 use crate::core::prefs::{CalendarPref, DisplayCurrency};
 use crate::core::{
-    YfClient, YfError, deven_to_date, jalali_to_gregorian, no_currency, period_start,
-    price_amount_from_f64, price_amount_from_rial, quantity_from_f64, resolve_display_currency,
+    YfClient, YfError, currency_from_code, deven_to_date, jalali_to_gregorian, no_currency,
+    period_start, price_amount_from_f64, price_amount_from_rial, quantity_from_f64,
+    resolve_display_currency,
 };
-use crate::providers::{sci, tsetmc};
+use crate::providers::{crypto, sci, tgju, tsetmc};
 use crate::resolve::{DataSource, InstrumentKind, ResolvedInstrument, resolve};
 
 use adjust::{CorporateActions, actions_to_paft, adjust_factors, corporate_events, on_next_bar};
@@ -261,6 +262,22 @@ impl HistoryBuilder {
                 }
                 fetch_sci_monthly(&self.client, instrument, window).await
             }
+            (DataSource::Tgju, _) => {
+                if self.interval != Interval::D1 {
+                    return Err(unsupported_interval(self.interval, "TGJU"));
+                }
+                fetch_tgju_daily(&self.client, instrument, window, display).await
+            }
+            (DataSource::Crypto, _) => {
+                let timeframe = match self.interval {
+                    Interval::D1 => "1d",
+                    Interval::I1h => "1h",
+                    other => {
+                        return Err(unsupported_interval(other, "crypto"));
+                    }
+                };
+                fetch_crypto(&self.client, instrument, timeframe, window, display).await
+            }
             (source, kind) => Err(YfError::Unsupported(format!(
                 "history is not available for {kind:?} instruments from {source:?}"
             ))),
@@ -397,6 +414,13 @@ const fn tehran_meta() -> HistoryMeta {
     HistoryMeta {
         timezone: Some(chrono_tz::Asia::Tehran),
         utc_offset_seconds: Some(TEHRAN_UTC_OFFSET_SECONDS),
+    }
+}
+
+const fn utc_meta() -> HistoryMeta {
+    HistoryMeta {
+        timezone: Some(chrono_tz::UTC),
+        utc_offset_seconds: Some(0),
     }
 }
 
@@ -748,6 +772,109 @@ async fn fetch_index_daily(
         actions: Vec::new(),
         price_basis: OhlcPriceBasis::raw(),
         meta: Some(tehran_meta()),
+        provider: (),
+    })
+}
+
+/// TGJU daily FX / gold / coin bars (Rial wire → display currency). No volume.
+async fn fetch_tgju_daily(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    window: Window,
+    display: DisplayCurrency,
+) -> Result<HistoryResponse, YfError> {
+    let rows = tgju::history(client, &instrument.ins_code).await?;
+    let currency = display.to_currency()?;
+    let mut candles = Vec::new();
+    for bar in rows {
+        let ts = midnight_utc(bar.day);
+        if !window.contains_day(bar.day) || !window.contains_ts(ts) {
+            continue;
+        }
+        let (Some(open), Some(high), Some(low), Some(close)) = (
+            price_amount_from_rial(bar.open, display),
+            price_amount_from_rial(bar.high, display),
+            price_amount_from_rial(bar.low, display),
+            price_amount_from_rial(bar.close, display),
+        ) else {
+            continue;
+        };
+        candles.push(Candle {
+            ts,
+            currency: currency.clone(),
+            ohlc: Ohlc::new(open, high, low, close),
+            close_unadj: price_amount_from_rial(bar.close, display),
+            volume: None,
+            provider: (),
+        });
+    }
+    Ok(HistoryResponse {
+        candles,
+        actions: Vec::new(),
+        price_basis: OhlcPriceBasis::raw(),
+        meta: Some(tehran_meta()),
+        provider: (),
+    })
+}
+
+/// Crypto UDF bars. Rial-quoted pairs are Toman on the wire (×10 → Rial, then display).
+async fn fetch_crypto(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    timeframe: &str,
+    window: Window,
+    display: DisplayCurrency,
+) -> Result<HistoryResponse, YfError> {
+    let pair = crypto::Pair::parse(&instrument.ins_code).ok_or_else(|| {
+        YfError::InvalidParams(format!("bad crypto pair: {}", instrument.ins_code))
+    })?;
+    let rows = crypto::ohlcv(client, &instrument.ins_code, window.start, timeframe).await?;
+    let rial_quote = pair.is_rial_quote();
+    let currency = if rial_quote {
+        display.to_currency()?
+    } else {
+        currency_from_code(&pair.quote)?
+    };
+    let mut candles = Vec::new();
+    for bar in rows {
+        let ts = if timeframe == "1d" {
+            crypto::daily_ts(bar.ts_ms)
+        } else {
+            DateTime::from_timestamp_millis(bar.ts_ms).unwrap_or_else(Utc::now)
+        };
+        let day = ts.date_naive();
+        if !window.contains_day(day) || !window.contains_ts(ts) {
+            continue;
+        }
+        let scale = |v: f64| {
+            if rial_quote {
+                price_amount_from_rial(crypto::to_rial(v, crypto::PriceUnit::Toman), display)
+            } else {
+                price_amount_from_f64(v)
+            }
+        };
+        let (Some(open), Some(high), Some(low), Some(close)) = (
+            scale(bar.open),
+            scale(bar.high),
+            scale(bar.low),
+            scale(bar.close),
+        ) else {
+            continue;
+        };
+        candles.push(Candle {
+            ts,
+            currency: currency.clone(),
+            ohlc: Ohlc::new(open, high, low, close),
+            close_unadj: scale(bar.close),
+            volume: quantity_from_f64(bar.volume),
+            provider: (),
+        });
+    }
+    Ok(HistoryResponse {
+        candles,
+        actions: Vec::new(),
+        price_basis: OhlcPriceBasis::raw(),
+        meta: Some(utc_meta()),
         provider: (),
     })
 }

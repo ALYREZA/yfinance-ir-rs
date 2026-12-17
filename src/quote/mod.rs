@@ -12,10 +12,11 @@ use rust_decimal::Decimal;
 
 use crate::core::prefs::DisplayCurrency;
 use crate::core::{
-    YfClient, YfError, decimal_from_f64, decimal_from_rial, deven_to_date, u64_from_f64,
+    YfClient, YfError, currency_from_code, decimal_from_f64, decimal_from_rial, deven_to_date,
+    u64_from_f64,
 };
 use crate::providers::tsetmc::wire::{ClosingPriceInfo, IndexB1Row};
-use crate::providers::{sci, tsetmc};
+use crate::providers::{crypto, sci, tgju, tsetmc};
 use crate::resolve::{DataSource, InstrumentKind, ResolvedInstrument};
 
 /// Trading state derived from TSETMC `instrumentState.cEtaval`.
@@ -361,19 +362,8 @@ async fn index_row(
     Ok(IndexB1Row::default())
 }
 
-fn unsupported(instrument: &ResolvedInstrument, what: &str) -> YfError {
-    YfError::Unsupported(format!(
-        "{what} is not available for {:?} instruments from {:?}",
-        instrument.kind, instrument.source
-    ))
-}
-
-pub(crate) async fn fetch_quote(
-    client: &YfClient,
-    instrument: &ResolvedInstrument,
-    display: DisplayCurrency,
-) -> Result<Quote, YfError> {
-    let mut quote = Quote {
+fn empty_quote(instrument: &ResolvedInstrument) -> Quote {
+    Quote {
         symbol: instrument.symbol.clone(),
         long_name: non_empty(&instrument.name),
         ins_code: instrument.ins_code.clone(),
@@ -393,58 +383,138 @@ pub(crate) async fn fetch_quote(
         market_state: None,
         last_trade_date: None,
         last_trade_time: None,
-    };
+    }
+}
+
+pub(crate) async fn fetch_quote(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    display: DisplayCurrency,
+) -> Result<Quote, YfError> {
     if is_tsetmc_security(instrument) {
-        let cp = tsetmc::closing_price_info(client, &instrument.ins_code).await?;
-        quote.currency = Some(display.to_currency()?);
-        quote.regular_market_price = rial(cp.p_dr_cot_val, display);
-        quote.close = rial(cp.p_closing, display);
-        quote.previous_close = rial(cp.price_yesterday, display);
-        quote.open = rial(cp.price_first, display);
-        quote.day_high = rial(cp.price_max, display);
-        quote.day_low = rial(cp.price_min, display);
-        (quote.change, quote.change_percent) =
-            change_pair(quote.regular_market_price, quote.previous_close);
-        quote.volume = count(cp.q_tot_tran5_j);
-        quote.trade_count = count(cp.z_tot_tran);
-        quote.trade_value = rial(cp.q_tot_cap, display);
-        quote.market_state = Some(market_state(&cp));
-        quote.last_trade_date = cp
-            .d_even
-            .filter(|d| *d > 0)
-            .map(deven_to_date)
-            .transpose()?;
-        quote.last_trade_time = h_even_time(cp.h_even);
-        return Ok(quote);
+        return tsetmc_security_quote(client, instrument, display).await;
     }
     match instrument.source {
-        DataSource::Tsetmc => {
-            let row = index_row(client, instrument).await?;
-            quote.regular_market_price = dec(row.x_dr_niv_j_idx004);
-            quote.day_high = dec(row.x_ph_niv_j_idx004);
-            quote.day_low = dec(row.x_pb_niv_j_idx004);
-            quote.change = dec(row.index_change);
-            quote.change_percent = dec(row.x_var_idx_j_rf_v);
-            Ok(quote)
-        }
-        DataSource::Sci => {
-            let series = sci::series(client, &instrument.ins_code).await?;
-            let n = series.observations.len();
-            let level = |i: usize| {
-                series
-                    .observations
-                    .get(i)
-                    .and_then(|(_, v)| decimal_from_f64(*v))
-            };
-            quote.regular_market_price = n.checked_sub(1).and_then(level);
-            quote.previous_close = n.checked_sub(2).and_then(level);
-            (quote.change, quote.change_percent) =
-                change_pair(quote.regular_market_price, quote.previous_close);
-            quote.last_trade_date = series.observations.last().map(|(d, _)| *d);
-            Ok(quote)
-        }
-        _ => Err(unsupported(instrument, "quote")),
+        DataSource::Tsetmc => index_quote(client, instrument).await,
+        DataSource::Sci => sci_quote(client, instrument).await,
+        DataSource::Tgju => tgju_quote(client, instrument, display).await,
+        DataSource::Crypto => crypto_quote(client, instrument, display).await,
     }
+}
+
+async fn tsetmc_security_quote(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    display: DisplayCurrency,
+) -> Result<Quote, YfError> {
+    let mut quote = empty_quote(instrument);
+    let cp = tsetmc::closing_price_info(client, &instrument.ins_code).await?;
+    quote.currency = Some(display.to_currency()?);
+    quote.regular_market_price = rial(cp.p_dr_cot_val, display);
+    quote.close = rial(cp.p_closing, display);
+    quote.previous_close = rial(cp.price_yesterday, display);
+    quote.open = rial(cp.price_first, display);
+    quote.day_high = rial(cp.price_max, display);
+    quote.day_low = rial(cp.price_min, display);
+    (quote.change, quote.change_percent) =
+        change_pair(quote.regular_market_price, quote.previous_close);
+    quote.volume = count(cp.q_tot_tran5_j);
+    quote.trade_count = count(cp.z_tot_tran);
+    quote.trade_value = rial(cp.q_tot_cap, display);
+    quote.market_state = Some(market_state(&cp));
+    quote.last_trade_date = cp
+        .d_even
+        .filter(|d| *d > 0)
+        .map(deven_to_date)
+        .transpose()?;
+    quote.last_trade_time = h_even_time(cp.h_even);
+    Ok(quote)
+}
+
+async fn index_quote(client: &YfClient, instrument: &ResolvedInstrument) -> Result<Quote, YfError> {
+    let mut quote = empty_quote(instrument);
+    let row = index_row(client, instrument).await?;
+    quote.regular_market_price = dec(row.x_dr_niv_j_idx004);
+    quote.day_high = dec(row.x_ph_niv_j_idx004);
+    quote.day_low = dec(row.x_pb_niv_j_idx004);
+    quote.change = dec(row.index_change);
+    quote.change_percent = dec(row.x_var_idx_j_rf_v);
+    Ok(quote)
+}
+
+async fn sci_quote(client: &YfClient, instrument: &ResolvedInstrument) -> Result<Quote, YfError> {
+    let mut quote = empty_quote(instrument);
+    let series = sci::series(client, &instrument.ins_code).await?;
+    let n = series.observations.len();
+    let level = |i: usize| {
+        series
+            .observations
+            .get(i)
+            .and_then(|(_, v)| decimal_from_f64(*v))
+    };
+    quote.regular_market_price = n.checked_sub(1).and_then(level);
+    quote.previous_close = n.checked_sub(2).and_then(level);
+    (quote.change, quote.change_percent) =
+        change_pair(quote.regular_market_price, quote.previous_close);
+    quote.last_trade_date = series.observations.last().map(|(d, _)| *d);
+    Ok(quote)
+}
+
+async fn tgju_quote(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    display: DisplayCurrency,
+) -> Result<Quote, YfError> {
+    let mut quote = empty_quote(instrument);
+    let rows = tgju::history(client, &instrument.ins_code).await?;
+    quote.currency = Some(display.to_currency()?);
+    let last = rows.last();
+    let prev = rows.len().checked_sub(2).and_then(|i| rows.get(i));
+    quote.regular_market_price = last.and_then(|b| rial(Some(b.close), display));
+    quote.close = quote.regular_market_price;
+    quote.open = last.and_then(|b| rial(Some(b.open), display));
+    quote.day_high = last.and_then(|b| rial(Some(b.high), display));
+    quote.day_low = last.and_then(|b| rial(Some(b.low), display));
+    quote.previous_close = prev.and_then(|b| rial(Some(b.close), display));
+    (quote.change, quote.change_percent) =
+        change_pair(quote.regular_market_price, quote.previous_close);
+    quote.last_trade_date = last.map(|b| b.day);
+    Ok(quote)
+}
+
+async fn crypto_quote(
+    client: &YfClient,
+    instrument: &ResolvedInstrument,
+    display: DisplayCurrency,
+) -> Result<Quote, YfError> {
+    let mut quote = empty_quote(instrument);
+    let snap = crypto::ticker(client, &instrument.ins_code).await?;
+    let pair = crypto::Pair::parse(&instrument.ins_code).ok_or_else(|| {
+        YfError::InvalidParams(format!("bad crypto pair: {}", instrument.ins_code))
+    })?;
+    let money = |v: Option<f64>| {
+        v.and_then(|x| {
+            if pair.is_rial_quote() {
+                decimal_from_rial(crypto::to_rial(x, snap.price_unit), display)
+            } else {
+                decimal_from_f64(x)
+            }
+        })
+    };
+    quote.currency = Some(if pair.is_rial_quote() {
+        display.to_currency()?
+    } else {
+        currency_from_code(&pair.quote)?
+    });
+    quote.regular_market_price = money(snap.last);
+    quote.previous_close = money(snap.previous_close);
+    quote.open = money(snap.open);
+    quote.day_high = money(snap.high);
+    quote.day_low = money(snap.low);
+    (quote.change, quote.change_percent) =
+        change_pair(quote.regular_market_price, quote.previous_close);
+    quote.volume = snap.base_volume.and_then(u64_from_f64);
+    Ok(quote)
 }
 
 pub(crate) async fn fetch_info(
@@ -468,7 +538,37 @@ pub(crate) async fn fetch_info(
             Ok(info)
         }
         DataSource::Sci => cpi_info(client, instrument).await,
-        _ => Err(unsupported(instrument, "info")),
+        DataSource::Tgju => {
+            let quote = fetch_quote(client, instrument, display).await?;
+            let mut info = Info::base(instrument);
+            info.exchange = Some("TGJU".into());
+            info.currency = quote.currency;
+            info.regular_market_price = quote.regular_market_price;
+            info.previous_close = quote.previous_close;
+            info.open = quote.open;
+            info.day_high = quote.day_high;
+            info.day_low = quote.day_low;
+            info.close = quote.close;
+            info.change = quote.change;
+            info.change_percent = quote.change_percent;
+            info.last_trade_date = quote.last_trade_date;
+            Ok(info)
+        }
+        DataSource::Crypto => {
+            let quote = fetch_quote(client, instrument, display).await?;
+            let mut info = Info::base(instrument);
+            info.exchange = Some(client.crypto_exchange().id().into());
+            info.currency = quote.currency;
+            info.regular_market_price = quote.regular_market_price;
+            info.previous_close = quote.previous_close;
+            info.open = quote.open;
+            info.day_high = quote.day_high;
+            info.day_low = quote.day_low;
+            info.volume = quote.volume;
+            info.change = quote.change;
+            info.change_percent = quote.change_percent;
+            Ok(info)
+        }
     }
 }
 

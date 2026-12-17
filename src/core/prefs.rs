@@ -76,3 +76,66 @@ pub enum CalendarPref {
     /// Jalali calendar. `ytd` starts at 1 Farvardin; Jalali string inputs accepted.
     Jalali,
 }
+
+/// Crypto exchange used for `BTC-IRT`-style pairs (Python `crypto_exchange`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum CryptoExchange {
+    /// Nobitex (`apiv2.nobitex.ir`). Default.
+    #[default]
+    Nobitex,
+    /// Wallex (`api.wallex.ir`).
+    Wallex,
+}
+
+impl CryptoExchange {
+    /// Public REST base URL for this exchange.
+    #[must_use]
+    pub const fn default_base(self) -> &'static str {
+        match self {
+            Self::Nobitex => "https://apiv2.nobitex.ir",
+            Self::Wallex => "https://api.wallex.ir",
+        }
+    }
+
+    /// UDF history path under the public base.
+    #[must_use]
+    pub const fn udf_path(self) -> &'static str {
+        match self {
+            Self::Nobitex => "market/udf/history",
+            Self::Wallex => "v1/udf/history",
+        }
+    }
+
+    /// UDF suffix used for Toman / Rial quotes (`IRT` vs `TMN`).
+    #[must_use]
+    pub const fn rial_udf_suffix(self) -> &'static str {
+        match self {
+            Self::Nobitex => "IRT",
+            Self::Wallex => "TMN",
+        }
+    }
+
+    /// Exchange id string (Python / info `exchange` key).
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Nobitex => "nobitex",
+            Self::Wallex => "wallex",
+        }
+    }
+
+    /// Parse from a short id (`nobitex` / `wallex`).
+    ///
+    /// # Errors
+    /// Returns [`YfError::InvalidParams`] for unknown ids.
+    pub fn from_id(id: &str) -> Result<Self, YfError> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "nobitex" => Ok(Self::Nobitex),
+            "wallex" => Ok(Self::Wallex),
+            other => Err(YfError::InvalidParams(format!(
+                "unsupported crypto exchange: {other}"
+            ))),
+        }
+    }
+}

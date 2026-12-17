@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-17
+
+### Added
+
+- **TGJU** provider: FX / gold / coin daily history (`USD`, `GOLD18`, `COIN`, …),
+  quote/info from the last bar, profile `chartData` fallback when the summary API
+  is empty. Prices are Rial and honor `DisplayCurrency`.
+- **Crypto** (Nobitex default, Wallex via `YfClientBuilder::crypto_exchange`):
+  UDF `1d`/`1h` history, ticker snapshot, and Nobitex order book. Rial-quoted UDF
+  bars are Toman on the wire (converted to Rial before display scaling). No `ccxt`
+  dependency.
+- `CryptoExchange` preference on `YfClient` / `YfClientBuilder`.
+- Offline coverage in `tests/tgju_crypto.rs` (including the Python
+  `tgju_summary_usd.json` fixture).
+- Gated live smoke tests (`tests/live.rs`) mirroring `yfinance-ir` `tests/test_live.py`
+  for TSETMC, Codal, SCI, TGJU, and crypto. Excluded from the default offline suite
+  via `#[ignore]`; run with `just test-live` (`YF_LIVE=1`) or `just test-record`
+  (`YF_RECORD=1`).
+
+### Changed
+
+- TGJU and crypto pairs resolve to live providers instead of `YfError::Unsupported`.
+- Compatibility / architecture / data-sources docs now cover all in-scope providers.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

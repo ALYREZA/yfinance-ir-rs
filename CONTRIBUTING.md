@@ -57,7 +57,8 @@ just test-record
 just test-full
 ```
 
-Live coverage is still sparse in early `0.1.x`; prefer `just test-offline` day to day.
+Live smoke coverage lives in `tests/live.rs` (ignored by default). Prefer
+`just test-offline` day to day; use `just test-live` when you have Iranian network egress.
 
 ## Commit Messages
 

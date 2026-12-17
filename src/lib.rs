@@ -13,8 +13,9 @@
 //! - **Codal**: income statement, balance sheet, cash flow (annual and interim) and
 //!   monthly activity reports, as wide [`StatementTable`]s.
 //! - **SCI**: monthly CPI (`CPI`, `CPI_URBAN`, `CPI_RURAL`) history and info.
-//!
-//! TGJU and crypto symbols resolve to [`YfError::Unsupported`].
+//! - **TGJU**: FX / gold / coin daily series (`USD`, `GOLD18`, `COIN`, …).
+//! - **Crypto**: Nobitex / Wallex pairs (`BTC-IRT`, `ETH-USDT`, …) via public UDF REST
+//!   ([`CryptoExchange`] on the client builder).
 //!
 //! Monetary values are Rial (`IRR`) by default; set
 //! [`YfClientBuilder::display_currency`] (or `.currency(...)` on builders) to Toman
@@ -69,7 +70,8 @@ pub mod search;
 pub mod ticker;
 
 pub use core::{
-    Backoff, CalendarPref, DisplayCurrency, RetryConfig, YfClient, YfClientBuilder, YfError,
+    Backoff, CalendarPref, CryptoExchange, DisplayCurrency, RetryConfig, YfClient, YfClientBuilder,
+    YfError,
 };
 pub use download::{
     DownloadBuilder, DownloadConcurrency, DownloadEntry, DownloadFailure, DownloadResponse,

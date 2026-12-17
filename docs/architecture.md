@@ -11,8 +11,10 @@ Pinned Rust reference: `bad87d52e0bf7338c9fb7a005c2fbaf1e0259fe1` (`yfinance-rs`
 - No Python at runtime.
 - Tokio + Reqwest + Serde; decimal money via `paft` / `rust_decimal`.
 - Typed errors; never fabricate missing values.
-- Automatic provider selection through symbol resolution (TSETMC / SCI; Codal via equity tickers).
-- Client-wide display currency and calendar prefs with per-builder overrides.
+- Automatic provider selection through symbol resolution (TSETMC / SCI / TGJU /
+  crypto; Codal via equity tickers).
+- Client-wide display currency, calendar, and crypto-exchange prefs with
+  per-builder overrides where applicable.
 - Offline-first tests using recorded fixtures from the Python package.
 
 ## Module boundaries
@@ -24,7 +26,7 @@ Resolve             normalize + Instrument + provider routing
         │
 History / feature   adjust, assemble, period windowing, fundamentals
         │
-Providers           tsetmc | sci | codal   (wire + HTTP paths)
+Providers           tsetmc | sci | codal | tgju | crypto   (wire + HTTP paths)
         │
 Core                YfClient, prefs, net, retry, errors, conversions
         │
@@ -33,11 +35,11 @@ paft                Candle, Ohlc, Action, Currency, Money, Interval, Range, …
 
 | Layer | Crate path | Responsibility |
 |-------|------------|----------------|
-| Public façade | `ticker`, `history`, `download`, `search`, `quote`, `fundamentals`, `lib` | yfinance-rs-like builders and methods |
-| Resolve | `resolve` | Persian normalize, Instrument, CPI aliases, TSETMC routing |
-| Providers | `providers::{tsetmc,codal,sci}` | Exact upstream URLs, headers, Serde wire types |
-| History transforms | `history` | Daily/index/intraday/SCI fetch, corporate-action factors |
-| Core | `core` | Client builder, prefs, HTTP GET, retry, `YfError`, currency/date helpers |
+| Public façade | `ticker`, `history`, `download`, `search`, `quote`, `fundamentals`, `market`, `lib` | yfinance-rs-like builders and methods |
+| Resolve | `resolve` | Persian normalize, Instrument, CPI / TGJU / crypto / TSETMC routing |
+| Providers | `providers::{tsetmc,codal,sci,tgju,crypto}` | Exact upstream URLs, headers, Serde wire types |
+| History transforms | `history` | Daily/index/intraday/SCI/TGJU/crypto fetch, corporate-action factors |
+| Core | `core` | Client builder, prefs (`DisplayCurrency`, `CalendarPref`, `CryptoExchange`), HTTP GET, retry, `YfError` |
 | Domain models | `paft` (+ thin IR extensions only when needed) | Public financial types |
 
 Provider modules must not leak into the public API except through documented
@@ -45,8 +47,9 @@ builders. Wire structs stay `pub(crate)`.
 
 ## Date and currency prefs
 
-- `DisplayCurrency::{Irr, Irt}` — default Rial; IRT = Rial ÷ 10. SCI index levels ignore currency.
+- `DisplayCurrency::{Irr, Irt}` — default Rial; IRT = Rial ÷ 10. SCI index levels ignore currency. TGJU is Rial; crypto UDF Rial quotes are Toman and converted to Rial before this scale.
 - `CalendarPref::{Gregorian, Jalali}` — affects period/`ytd` (1 Farvardin), Jalali string parsing, optional Jalali labels. **`Candle.ts` stays Gregorian `DateTime<Utc>`.**
+- `CryptoExchange::{Nobitex, Wallex}` — default Nobitex; set on `YfClientBuilder::crypto_exchange`.
 - Set on `YfClientBuilder`; override on builders via `.currency(...)` / `.calendar(...)`.
 - **News** ignores calendar/currency prefs. See [News dates](data-sources.md#news-dates):
   Codal uses `publishDateTime_Gregorian` (fallback `publishDateTime_DEven`);
@@ -102,23 +105,30 @@ Hand-rolled `YfError` (same spirit as `yfinance-rs`):
 | TSETMC / options / Codal amounts | IRR (Rial) by default; switchable to IRT |
 | SCI | dimensionless index (not money) |
 
-## Deferred providers
+## TGJU and crypto
 
-TGJU and crypto (`DataSource::Tgju` / `Crypto`) resolve to `YfError::Unsupported`
-until implemented. Symbol grammar for crypto pairs is still recognized so callers
-get a clear unsupported error rather than a silent TSETMC miss.
+- **TGJU** (`DataSource::Tgju`): FX / gold / coin aliases (`USD`, `GOLD18`, …) and
+  bare slugs resolve offline; daily history from `summary-table-data` with a
+  profile `chartData` fallback. Prices are Rial and follow `DisplayCurrency`.
+- **Crypto** (`DataSource::Crypto`): `BTC-IRT`-style pairs resolve offline.
+  History uses the exchange UDF feed (Nobitex default, Wallex optional via
+  [`CryptoExchange`](../src/core/prefs.rs)); Rial-quoted UDF bars are Toman and
+  are converted to Rial before display scaling. Order books use Nobitex
+  `/v3/orderbook` (Rial wire).
 
 ## Testing layout
 
 ```
 tests/
   fixtures/          # copied / licensed from yfinance-ir fixtures
-  common/            # httpmock helpers, fixture loaders
+  common/            # httpmock helpers, fixture loaders, live gates
   history_tsetmc.rs
+  live.rs            # #[ignore] smoke tests; YF_LIVE=1 / YF_RECORD=1
   …
 ```
 
-Live tests stay behind `YF_LIVE=1` and are ignored by default.
+Live tests are `#[ignore]` and early-return unless `YF_LIVE=1` or `YF_RECORD=1`
+(`just test-live` / `just test-record`).
 
 ## Licensing
 

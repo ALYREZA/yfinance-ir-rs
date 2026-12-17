@@ -19,7 +19,7 @@ pub use dates::{
     period_start, to_jalali,
 };
 pub use error::YfError;
-pub use prefs::{CalendarPref, DisplayCurrency};
+pub use prefs::{CalendarPref, CryptoExchange, DisplayCurrency};
 pub use retry::{Backoff, RetryConfig};
 
 pub(crate) use net::{

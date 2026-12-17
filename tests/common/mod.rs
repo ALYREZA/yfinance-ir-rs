@@ -1,4 +1,4 @@
-//! Shared helpers for offline httpmock tests.
+//! Shared helpers for offline httpmock tests and gated live smoke tests.
 
 #![allow(dead_code)]
 
@@ -46,7 +46,10 @@ fn builder(server: &MockServer) -> YfClientBuilder {
         .tsetmc_old_base(base.clone())
         .codal_search(base.join(CODAL_SEARCH_PATH).expect("codal search url"))
         .codal_base(base.clone())
-        .sci_base(base)
+        .sci_base(base.clone())
+        .tgju_base(base.clone())
+        .tgju_profile(base.join("profile/").expect("tgju profile"))
+        .crypto_base(base)
         .min_interval(std::time::Duration::ZERO)
         .retry_config(RetryConfig {
             enabled: false,
@@ -260,4 +263,21 @@ pub fn dec(value: Option<Decimal>) -> Option<f64> {
 
 pub fn int(value: Option<u64>) -> Option<f64> {
     value.and_then(|v| Decimal::from(v).to_f64())
+}
+
+/// Whether live network smoke / fixture-recording tests should run.
+///
+/// Matches `yfinance-rs`: `YF_LIVE=1` (read-only sweep) or `YF_RECORD=1` (record path).
+/// Ignored tests still early-return when neither is set, so `--ignored` alone is a no-op.
+#[must_use]
+pub fn live_or_record_enabled() -> bool {
+    let live = std::env::var("YF_LIVE").ok().as_deref() == Some("1");
+    let record = std::env::var("YF_RECORD").ok().as_deref() == Some("1");
+    live || record
+}
+
+/// Whether the current process is recording fixtures (`YF_RECORD=1`).
+#[must_use]
+pub fn is_recording() -> bool {
+    std::env::var("YF_RECORD").ok().as_deref() == Some("1")
 }

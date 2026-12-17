@@ -7,7 +7,7 @@ use reqwest::Client;
 use url::Url;
 
 use crate::core::YfError;
-use crate::core::prefs::{CalendarPref, DisplayCurrency};
+use crate::core::prefs::{CalendarPref, CryptoExchange, DisplayCurrency};
 use crate::core::retry::RetryConfig;
 
 const USER_AGENT: &str = concat!(
@@ -20,6 +20,8 @@ const DEFAULT_TSETMC_OLD_BASE: &str = "https://old.tsetmc.com";
 const DEFAULT_CODAL_SEARCH: &str = "https://search.codal.ir/api/search/v2/q";
 const DEFAULT_CODAL_BASE: &str = "https://www.codal.ir";
 const DEFAULT_SCI_BASE: &str = "https://amar.org.ir";
+const DEFAULT_TGJU_BASE: &str = "https://api.tgju.org/v1/market";
+const DEFAULT_TGJU_PROFILE: &str = "https://www.tgju.org/profile/";
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -34,6 +36,10 @@ struct ClientInner {
     codal_search: Url,
     codal_base: Url,
     sci_base: Url,
+    tgju_base: Url,
+    tgju_profile: Url,
+    crypto_base: Url,
+    crypto_exchange: CryptoExchange,
     min_interval: Duration,
     display_currency: DisplayCurrency,
     calendar: CalendarPref,
@@ -117,6 +123,24 @@ impl YfClient {
         &self.inner.sci_base
     }
 
+    pub(crate) fn tgju_base(&self) -> &Url {
+        &self.inner.tgju_base
+    }
+
+    pub(crate) fn tgju_profile(&self) -> &Url {
+        &self.inner.tgju_profile
+    }
+
+    pub(crate) fn crypto_base(&self) -> &Url {
+        &self.inner.crypto_base
+    }
+
+    /// Configured crypto exchange (Nobitex by default).
+    #[must_use]
+    pub fn crypto_exchange(&self) -> CryptoExchange {
+        self.inner.crypto_exchange
+    }
+
     pub(crate) fn min_interval(&self) -> Duration {
         self.inner.min_interval
     }
@@ -138,6 +162,10 @@ pub struct YfClientBuilder {
     codal_search: Option<Url>,
     codal_base: Option<Url>,
     sci_base: Option<Url>,
+    tgju_base: Option<Url>,
+    tgju_profile: Option<Url>,
+    crypto_base: Option<Url>,
+    crypto_exchange: CryptoExchange,
     min_interval: Duration,
     display_currency: DisplayCurrency,
     calendar: CalendarPref,
@@ -156,6 +184,10 @@ impl Default for YfClientBuilder {
             codal_search: None,
             codal_base: None,
             sci_base: None,
+            tgju_base: None,
+            tgju_profile: None,
+            crypto_base: None,
+            crypto_exchange: CryptoExchange::Nobitex,
             min_interval: Duration::from_millis(100),
             display_currency: DisplayCurrency::Irr,
             calendar: CalendarPref::Gregorian,
@@ -232,6 +264,34 @@ impl YfClientBuilder {
     #[must_use]
     pub fn sci_base(mut self, url: Url) -> Self {
         self.sci_base = Some(url);
+        self
+    }
+
+    /// Override TGJU market API base (`api.tgju.org/v1/market`).
+    #[must_use]
+    pub fn tgju_base(mut self, url: Url) -> Self {
+        self.tgju_base = Some(url);
+        self
+    }
+
+    /// Override TGJU profile base (`www.tgju.org/profile`).
+    #[must_use]
+    pub fn tgju_profile(mut self, url: Url) -> Self {
+        self.tgju_profile = Some(url);
+        self
+    }
+
+    /// Override crypto exchange public REST base (Nobitex / Wallex).
+    #[must_use]
+    pub fn crypto_base(mut self, url: Url) -> Self {
+        self.crypto_base = Some(url);
+        self
+    }
+
+    /// Select the crypto exchange used for `BTC-IRT`-style pairs.
+    #[must_use]
+    pub const fn crypto_exchange(mut self, exchange: CryptoExchange) -> Self {
+        self.crypto_exchange = exchange;
         self
     }
 
@@ -313,6 +373,18 @@ impl YfClientBuilder {
             Some(url) => url,
             None => Url::parse(DEFAULT_SCI_BASE)?,
         };
+        let tgju_base = match self.tgju_base {
+            Some(url) => url,
+            None => Url::parse(DEFAULT_TGJU_BASE)?,
+        };
+        let tgju_profile = match self.tgju_profile {
+            Some(url) => url,
+            None => Url::parse(DEFAULT_TGJU_PROFILE)?,
+        };
+        let crypto_base = match self.crypto_base {
+            Some(url) => url,
+            None => Url::parse(self.crypto_exchange.default_base())?,
+        };
 
         Ok(YfClient {
             inner: Arc::new(ClientInner {
@@ -324,6 +396,10 @@ impl YfClientBuilder {
                 codal_search,
                 codal_base,
                 sci_base,
+                tgju_base,
+                tgju_profile,
+                crypto_base,
+                crypto_exchange: self.crypto_exchange,
                 min_interval: self.min_interval,
                 display_currency: self.display_currency,
                 calendar: self.calendar,

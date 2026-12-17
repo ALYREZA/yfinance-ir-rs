@@ -7,8 +7,7 @@ Upstream references (pinned for this crate revision):
 | Python behavior | `../yfinance-ir` | `6e9f039acb9fd017259f2d52357e0336fb6fa1d7` | `2026.11.3` |
 | Rust API / engineering | `../yfinance-rs` | `bad87d52e0bf7338c9fb7a005c2fbaf1e0259fe1` | `0.9.1` |
 
-**In-scope providers:** TSETMC, Codal, SCI.  
-**Deferred:** TGJU, Nobitex, Wallex.
+**In-scope providers:** TSETMC, Codal, SCI, TGJU, Nobitex / Wallex.
 
 Status legend: **Done** · **Partial** · **Planned** · **Deferred** · **N/A**
 
@@ -16,12 +15,12 @@ Status legend: **Done** · **Partial** · **Planned** · **Deferred** · **N/A**
 
 | Capability | yfinance-rs | yfinance-ir (Python) | yfinance-ir-rs | Notes |
 |------------|-------------|----------------------|----------------|-------|
-| `YfClient::default` / `builder` | Yes | No dedicated client | Done | + `display_currency` / `calendar` prefs |
+| `YfClient::default` / `builder` | Yes | No dedicated client | Done | + `display_currency` / `calendar` / `crypto_exchange` prefs |
 | `Ticker::new` | Yes | `Ticker(symbol)` | Done | Takes `&YfClient` |
-| `Ticker::history` | Yes | `Ticker.history(**kwargs)` | Done | TSETMC daily + index + SCI monthly; intraday |
+| `Ticker::history` | Yes | `Ticker.history(**kwargs)` | Done | TSETMC daily + index + SCI monthly + TGJU daily + crypto `1d`/`1h`; TSETMC intraday |
 | `HistoryBuilder` | Yes | Internal `history.history()` | Done | `range` / `between` / `between_jalali` / `currency` / `calendar` |
-| `Ticker::quote` | Yes | via `info` / closing price | Done | TSETMC closing info |
-| `Ticker::info` / `fast_info` | Yes | `Ticker.info` | Done | Equity / ETF / index / SCI shapes |
+| `Ticker::quote` | Yes | via `info` / closing price | Done | TSETMC, TGJU, crypto, SCI |
+| `Ticker::info` / `fast_info` | Yes | `Ticker.info` | Done | Equity / ETF / index / SCI / TGJU / crypto shapes |
 | `Ticker::actions` | Yes | `dividends` / `splits` / `actions` | Done | Dedicated API + history |
 | `DownloadBuilder` | Yes | `download()` / `Tickers` | Done | Concurrent multi-symbol |
 | `SearchBuilder` | Yes | `Search` | Done | TSETMC instrument search |
@@ -29,7 +28,7 @@ Status legend: **Done** · **Partial** · **Planned** · **Deferred** · **N/A**
 | Options | Yes | `option_chain` | Done | `options()` → Unix timestamps; `option_chain(Option<i64>)`; `option_chain_on(&str)` accepts Jalali |
 | News | Yes | Codal prepared + supervisor msgs | Done | `Ticker::news` / `NewsBuilder` → `NewsArticle.published_at` (see [data-sources news dates](data-sources.md#news-dates)) |
 | Holders | Yes | `major_holders` | Done | TSETMC shareholders |
-| Order book / client types | N/A | `orderbook` / `client_types` | Done | TSETMC extras |
+| Order book / client types | N/A | `orderbook` / `client_types` | Done | TSETMC extras; crypto order book (Nobitex) |
 | ESG / analysis / screener / stream | Yes | N/A | N/A | No Iranian provider analogue |
 
 ## Providers
@@ -39,8 +38,8 @@ Status legend: **Done** · **Partial** · **Planned** · **Deferred** · **N/A**
 | TSETMC | Daily OHLCV + adjust; index; intraday from trades | Closing info, identity, ETF NAV | Symbol, InsCode, index name | Best limits | Via Codal | Done |
 | Codal | N/A | N/A | Letter search | N/A | Income / balance / cashflow / monthly | Done |
 | SCI (amar.org.ir) | Monthly CPI | Inflation fields | `CPI` / `CPI_URBAN` / `CPI_RURAL` | N/A | N/A | Done |
-| TGJU | — | — | — | — | — | Deferred |
-| Nobitex / Wallex | — | — | — | — | — | Deferred |
+| TGJU | Daily OHLC (summary-table + profile chart fallback) | Last bar / info | Alias + slug | N/A | N/A | Done |
+| Nobitex / Wallex | UDF `1d` / `1h` (Toman for Rial quotes) | `/market/stats` / markets | Pair grammar offline | Nobitex `/v3/orderbook` | N/A | Done |
 
 ## Financial behavior
 
@@ -65,6 +64,6 @@ Status legend: **Done** · **Partial** · **Planned** · **Deferred** · **N/A**
 | Area | Python | Rust | Status |
 |------|--------|------|--------|
 | Offline HTTP fixtures | `tests/fixtures/` + `responses` | Reuse fixtures + `httpmock` | Done |
-| Live network gated | `@pytest.mark.live` | `YF_LIVE=1` / ignored | Planned |
+| Live network gated | `@pytest.mark.live` | `YF_LIVE=1` / `YF_RECORD=1` + `#[ignore]` (`tests/live.rs`; `just test-live`) | Done |
 | Golden parity vs Python | Implicit via fixtures | `scripts/python_golden.py` → `tests/fixtures/golden/`; compared by `golden_*`, `intraday_tsetmc`, `sci_cpi` tests | Done |
 | Quality gates (`fmt` / `clippy -D` / `test` / `doc`) | ruff / pytest | Same as AGENTS.md | Done |

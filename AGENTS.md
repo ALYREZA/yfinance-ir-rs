@@ -34,12 +34,8 @@ Implement (in scope):
 - TSETMC
 - Codal
 - Statistical Centre of Iran (SCI)
-
-Deferred (not in current scope; `DataSource` variants may remain for routing/`Unsupported`):
-
 - TGJU
-- Nobitex
-- Wallex
+- Nobitex / Wallex (native UDF REST; no `ccxt` dependency)
 
 Provider selection must be performed automatically through symbol resolution.
 

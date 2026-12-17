@@ -60,7 +60,7 @@ async fn download_keeps_successes_and_reports_failures() {
     let client = setup_client(&server);
 
     let response = DownloadBuilder::new(&client)
-        .symbols([FOLAD_SYMBOL, "BTC-IRT", TEDPIX_NAME, "USD", FOLAD_SYMBOL])
+        .symbols([FOLAD_SYMBOL, "NOSUCH-SYM", TEDPIX_NAME, FOLAD_SYMBOL])
         .range(Range::Max)
         .concurrency(DownloadConcurrency::new(2).unwrap())
         .run()
@@ -85,14 +85,8 @@ async fn download_keeps_successes_and_reports_failures() {
         .iter()
         .map(|f| f.symbol.as_str())
         .collect();
-    assert_eq!(failed, ["BTC-IRT", "USD"]);
-    assert!(
-        response
-            .failures
-            .iter()
-            .all(|f| matches!(f.error, YfError::Unsupported(_)))
-    );
-    assert!(response.get("BTC-IRT").is_none());
+    assert_eq!(failed, ["NOSUCH-SYM"]);
+    assert!(response.get("NOSUCH-SYM").is_none());
 
     let err = DownloadBuilder::new(&client)
         .run()
@@ -130,13 +124,22 @@ async fn resolver_routes_each_provider() {
         (InstrumentKind::Macro, DataSource::Sci)
     );
 
-    for unsupported in ["BTC-IRT", "ETH-USDT", "USD", "sekee"] {
-        let err = resolve(&client, unsupported).await.expect_err(unsupported);
-        assert!(
-            matches!(err, YfError::Unsupported(_)),
-            "{unsupported}: {err:?}"
-        );
-    }
+    let btc = resolve(&client, "BTC-IRT").await.expect("crypto");
+    assert_eq!(
+        (btc.kind, btc.source, btc.ins_code.as_str()),
+        (InstrumentKind::Crypto, DataSource::Crypto, "BTC-IRT")
+    );
+    let usd = resolve(&client, "USD").await.expect("tgju");
+    assert_eq!(
+        (usd.kind, usd.source, usd.ins_code.as_str()),
+        (
+            InstrumentKind::Currency,
+            DataSource::Tgju,
+            "price_dollar_rl"
+        )
+    );
+    let coin = resolve(&client, "sekee").await.expect("tgju slug");
+    assert_eq!(coin.source, DataSource::Tgju);
     let err = resolve(&client, "IRO1FOLD0009").await.expect_err("ISIN");
     assert!(matches!(err, YfError::NotFound(_)), "{err:?}");
 }

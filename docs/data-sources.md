@@ -109,10 +109,16 @@ Response: `{ Total, Page, Letters, IsAttacker }` — `Page` is page **count**.
 Sheet IDs: balance `0`, income `1`, cashflow `9`. Datasource scraped from
 `var datasource = {...};` in letter HTML.
 
-## TGJU (deferred)
+## TGJU
 
-Not implemented in the current crate scope. Endpoints remain documented in the
-Python reference for a future port.
+| | |
+|---|---|
+| **API** | `https://api.tgju.org/v1/market` |
+| **History** | `GET /indicator/summary-table-data/{slug}?lang=fa&order_dir=asc&draw=1&start=0&length=100000` |
+| **Profile fallback** | `GET https://www.tgju.org/profile/{slug}` → scrape `chartData: [[ms, price], …]` |
+
+Response `data` rows: `[open, low, high, close, chg_html, pct_html, "YYYY/MM/DD", jalali]`.
+Prices are Rial. Aliases: `USD→price_dollar_rl`, `EUR`, `GOLD18`, `COIN`, …
 
 ## Statistical Centre of Iran (SCI)
 
@@ -126,22 +132,28 @@ Scrape newest `/Portals/0/Statistics/{prefix}_….xlsx`, parse sheet `جدول 1
 row `شاخص کل`. Datasets: `CPI→ts_national`, `CPI_URBAN→ts_urban`,
 `CPI_RURAL→ts_rural`. Cache TTL 86400 s.
 
-## Nobitex / Wallex (deferred)
+## Nobitex / Wallex
 
-Crypto pair grammar is still recognized in resolve so callers get
-`YfError::Unsupported` instead of a TSETMC miss. Full UDF/order-book port is
-deferred; see the Python reference for endpoints.
+Native REST (no `ccxt`). Default exchange: Nobitex (`YfClientBuilder::crypto_exchange`).
+
+| | Nobitex | Wallex |
+|---|---|---|
+| **Base** | `https://apiv2.nobitex.ir` | `https://api.wallex.ir` |
+| **UDF history** | `/market/udf/history` (`BTCIRT`) | `/v1/udf/history` (`BTCTMN`) |
+| **Ticker** | `/market/stats` (`btc-rls`) | `/v1/markets` |
+| **Order book** | `/v3/orderbook/{PAIR}` (Rial) | `/v1/depth?symbol=` |
+
+UDF Rial-quote bars are **Toman**; converted to Rial before `DisplayCurrency`.
+Intervals: `1d`, `1h` (Python parity).
 
 ## Symbol resolution order
 
-1. Cache (normalized key)
-2. Crypto regex `^[A-Z0-9]{2,10}-(IRT|USDT|RLS)$` (no network) → Unsupported
-3. SCI exact alias (`CPI` / `CPI_URBAN` / `CPI_RURAL`)
+1. Crypto regex `^[A-Z0-9]{2,10}-(IRT|USDT|RLS)$` (no network)
+2. SCI exact alias (`CPI` / `CPI_URBAN` / `CPI_RURAL`)
+3. TGJU alias (`USD`, `GOLD18`, …) or bare `[a-z0-9_]+` slug
 4. InsCode `^\d{10,20}$` → identity
-5. ISIN `^IR[A-Z0-9]{10}$` → **cache only**
+5. ISIN `^IR[A-Z0-9]{10}$` → **not found** (no local cache port)
 6. TSETMC symbol exact `lVal18AFC` (normalize); multi-hit → latest `dEven`
 7. Index `lVal30` on flows 1 then 2
 
 Normalize: NFKC; `ي→ی`, `ك→ک`, `ة→ه`; strip ZWNJ/LRM/RLM; squeeze whitespace.
-
-TGJU alias / slug resolve is deferred with the TGJU provider.

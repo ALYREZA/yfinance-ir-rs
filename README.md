@@ -6,8 +6,8 @@ Ports the behavior of [`yfinance-ir`](https://github.com/Fazel94/yfinance-ir/) w
 public API shape of [`yfinance-rs`](https://github.com/gramistella/yfinance-rs).
 
 > Status: pre-1.0. Covers TSETMC (daily / intraday / index history, quotes, info,
-> order book, client types, holders, options, news), Codal financial statements and
-> SCI CPI. TGJU and crypto are not supported. See
+> order book, client types, holders, options, news), Codal financial statements,
+> SCI CPI, TGJU FX/gold/coin, and Nobitex/Wallex crypto pairs. See
 > [`docs/compatibility.md`](docs/compatibility.md).
 
 ## Quick start
@@ -28,6 +28,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+## TGJU and crypto
+
+FX / gold / coin series use TGJU aliases (`USD`, `EUR`, `GOLD18`, `COIN`, …).
+Crypto pairs use `BASE-QUOTE` grammar (`BTC-IRT`, `ETH-USDT`). Nobitex is the
+default exchange; switch with `YfClientBuilder::crypto_exchange`:
+
+```rust,no_run
+use yfinance_ir_rs::{CryptoExchange, Interval, Range, Ticker, YfClient};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = YfClient::builder()
+        .crypto_exchange(CryptoExchange::Wallex)
+        .build()?;
+
+    let usd = Ticker::new(&client, "USD")
+        .history(Some(Range::Y1), Some(Interval::D1), false)
+        .await?;
+    let btc = Ticker::new(&client, "BTC-IRT")
+        .history(Some(Range::M1), Some(Interval::D1), false)
+        .await?;
+    let _ = (usd, btc);
+    Ok(())
+}
+```
+
+Provider endpoints and units (Rial vs Toman) are documented in
+[`docs/data-sources.md`](docs/data-sources.md).
 
 ## News dates
 
