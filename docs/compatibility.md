@@ -1,5 +1,7 @@
 # Feature parity matrix
 
+Crate version: **0.6.0** (see [`CHANGELOG.md`](../CHANGELOG.md)).
+
 Upstream references (pinned for this crate revision):
 
 | Reference | Path | Commit | Version |

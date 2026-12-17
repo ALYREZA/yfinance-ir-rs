@@ -5,12 +5,14 @@ Async-first Rust client for Iranian financial markets.
 Ports the behavior of [`yfinance-ir`](https://github.com/Fazel94/yfinance-ir/) while matching the
 public API shape of [`yfinance-rs`](https://github.com/gramistella/yfinance-rs).
 
-> Status: pre-1.0. Covers TSETMC (daily / intraday / index history, quotes, info,
-> order book, client types, holders, options, news), Codal financial statements,
-> SCI CPI, TGJU FX/gold/coin, Nobitex/Wallex crypto pairs, and `VENUE:SYMBOL`
-> world markets (crypto exchanges, Yahoo/Alpaca, MOEX, Oanda, biquote, prediction
-> markets, crypto-cap charts, and CoinMarketCap gauges). See
-> [`docs/compatibility.md`](docs/compatibility.md).
+> Status: pre-1.0 (`0.6.0`). Covers TSETMC (daily / intraday / index history,
+> quotes, info, order book, client types, holders, options, news), Codal financial
+> statements, SCI CPI, TGJU FX/gold/coin, Nobitex/Wallex crypto pairs, and
+> `VENUE:SYMBOL` world markets (crypto exchanges, Yahoo/Alpaca, MOEX, Oanda,
+> biquote, prediction markets, crypto-cap charts, and CoinMarketCap gauges).
+> Also includes yfinance-rs-shaped DX helpers (HTTP cache, `CallOptions`,
+> diagnostics, batch quotes, `back_adjust`, optional `dataframe` / `tracing`).
+> See [`docs/compatibility.md`](docs/compatibility.md).
 
 ## Quick start
 

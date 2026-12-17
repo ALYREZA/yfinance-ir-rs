@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-17
+
 ### Added
 
 - yfinance-rs-shaped DX follow-ons:
@@ -20,6 +22,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   - `HistoryBuilder::back_adjust` / `DownloadBuilder::back_adjust` (adjusted
     OHL, raw Close)
   - Optional Cargo features `dataframe` and `tracing`
+
+### Compatibility
+
+- Additive and source-compatible with 0.5.x call sites. Existing builders and
+  `Ticker` methods keep their previous signatures; new setters and
+  `*_with_diagnostics` helpers are optional. A Cargo requirement of `0.6`
+  accepts this release; `0.5` does not.
 
 ## [0.5.1] - 2026-12-17
 
